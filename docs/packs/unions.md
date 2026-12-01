@@ -16,32 +16,32 @@ Each rule's page has its options and what it does not catch. One rule or a whole
 
 ## Rules
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
-| [non-exhaustive-switch](../rules/unions/non-exhaustive-switch.md) | a `switch` over a union that misses a case, or whose `default` handles a case nobody allowed | Every `switch` over a union handles every case: a `switch` without a `default` lists them all, and a `default` handles only the cases it allows, so a case added later is reported where it is not handled. | Core | error | error |
+| [non-exhaustive-switch](../rules/unions/non-exhaustive-switch.md) | a `switch` over a union that misses a case; with `conventions: true`, also a `default` that handles a case nobody allowed | A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled. | Core | error | error |
 | [ambiguous-discriminant](../rules/unions/ambiguous-discriminant.md) | a tag like `kind` that is `string` in one member, so a test on it does not pick a member | A tag like `kind` tells the members of a union apart only when every member gives it a literal; a member where it is `string` makes every test on it ambiguous. | Coverage | info | error |
 
 ## [non-exhaustive-switch](../rules/unions/non-exhaustive-switch.md)
 
-Every `switch` over a union handles every case: a `switch` without a `default` lists them all, and a `default` handles only the cases it allows, so a case added later is reported where it is not handled.
+A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled.
 
 ```ts
 type Folder = "inbox" | "archive" | "newsletters";
 
-export function title(folder: Folder): string {
+export function open(folder: Folder, show: (title: string) => void): void {
   switch (folder) {
     case "inbox":
-      return "Inbox";
+      show("Inbox");
+      break;
     case "archive":
-      return "Archive";
-    default:
-      return "Mail";
+      show("Archive");
+      break;
   }
 }
 ```
 
 ```text
-error[unions/non-exhaustive-switch]: the `default` of the `switch` on `folder` takes "newsletters", which no `case` names
+error[unions/non-exhaustive-switch]: `switch` on `folder` does not handle "newsletters"
 ```
 
 Fix: give the case its own `case`.

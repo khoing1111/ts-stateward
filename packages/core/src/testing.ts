@@ -49,8 +49,8 @@ function samePlugins(a: readonly Plugin[], b: readonly Plugin[]): boolean {
 
 /**
  * Checks the project in `dir` (it needs a tsconfig.json) with just `plugins`, the `recommended`
- * preset (a rule's tests judge it as most teams turn it on) and the `addons` named
- * "<plugin>/<addon>". Checking the same
+ * preset (a rule's tests judge it as most teams turn it on), the `addons` named
+ * "<plugin>/<addon>", and `conventions` (the config's `conventions: true`). Checking the same
  * folder again with the same plugin objects and rule settings, while no file in it changed,
  * returns the earlier result, so a test file asking many questions of one fixture checks it once.
  * Plugins built anew for each call (`guards()`) are never matched: a test of determinism that
@@ -61,9 +61,10 @@ export function checkFixture(
   plugins: readonly Plugin[],
   rules: Record<string, RuleConfig> = {},
   addons: readonly string[] = [],
+  conventions = false,
 ): CheckResult {
   const key = path.resolve(dir);
-  const rulesKey = JSON.stringify({ rules, addons });
+  const rulesKey = JSON.stringify({ rules, addons, conventions });
   const signature = signatureOf(key);
   const known = checkCache.get(key) ?? [];
   const hit = known.find(
@@ -73,7 +74,7 @@ export function checkFixture(
       samePlugins(entry.plugins, plugins),
   );
   if (hit !== undefined) return hit.result;
-  const parsed = parseConfig({ plugins, preset: "recommended", rules, addons }, dir);
+  const parsed = parseConfig({ plugins, preset: "recommended", rules, addons, conventions }, dir);
   if (!parsed.ok) throw new FixtureConfigError(parsed.errors.join("\n"));
   const checked = check({ config: parsed.value, cwd: dir });
   // A fixture is a small project without node_modules, so its `react` import never resolves; the

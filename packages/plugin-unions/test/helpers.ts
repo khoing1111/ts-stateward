@@ -22,13 +22,19 @@ const pack = unions();
 
 /**
  * Runs the pack with every rule but `rule` off, so a fixture is judged by one rule; `setting`
- * gives that rule a severity and options.
+ * gives that rule a severity and options. `conventions` is the config's: on by default here, so
+ * the `default` kinds of `non-exhaustive-switch` are checked as a team that turns them on would.
  */
-export function checkOnly(dir: string, rule: RuleKey, setting?: RuleConfig): readonly Finding[] {
+export function checkOnly(
+  dir: string,
+  rule: RuleKey,
+  setting?: RuleConfig,
+  conventions = true,
+): readonly Finding[] {
   const settings: Record<string, RuleConfig> = {};
   for (const other of RULES) if (other !== rule) settings[`unions/${other}`] = "off";
   if (setting !== undefined) settings[`unions/${rule}`] = setting;
-  const { findings } = checkFixture(dir, [pack], settings, ADDONS);
+  const { findings } = checkFixture(dir, [pack], settings, ADDONS, conventions);
   expectMessageStandard(findings);
   return findings;
 }

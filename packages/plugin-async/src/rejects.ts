@@ -1,29 +1,44 @@
 import ts from "@stateward/core/typescript";
-import { neverRejectsFactOf, type FileContext } from "@stateward/core";
+import {
+  codeOnOneLine,
+  declarationFactOf,
+  factKeyOf,
+  factLineText,
+  neverRejectsFactOf,
+  reportWithheld,
+  type FileContext,
+} from "@stateward/core";
 import {
   functionOfDeclaration,
   isFunctionBoundary,
-  pathOf,
   scanRunning,
   stripParentheses,
   type DeclaredFunction,
 } from "./syntax.js";
 
+/** A call as a message quotes it: `api.post(…)`. */
+function shownCall(call: ts.CallExpression, ctx: FileContext): string {
+  return `${codeOnOneLine(call.expression.getText(ctx.sourceFile))}(…)`;
+}
+
 /** How many `const` names for a function are followed to it (`const p = post`). */
 const ALIAS_DEPTH = 3;
 
 /**
- * Packages whose requests reject when they fail (a network error, or an error status), without
- * facts in the config: what a team means by "the request failed".
+ * The `facts` line that says whether the package function `expression` calls can reject, as a hint
+ * gives it; undefined when the expression is not a call of a package function a key can name.
  */
-const REJECTING_PACKAGES: ReadonlySet<string> = new Set([
-  "axios",
-  "ky",
-  "ofetch",
-  "got",
-  "node-fetch",
-  "superagent",
-]);
+export function rejectsLineOf(expression: ts.Expression, ctx: FileContext): string | undefined {
+  const call = stripParentheses(expression);
+  if (!ts.isCallExpression(call)) return undefined;
+  const callee = stripParentheses(call.expression);
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+  const symbol = ctx.types.symbolAt(name);
+  const declared = symbol === undefined ? undefined : ctx.types.declarationOf(symbol);
+  if (declared === undefined || ctx.types.isOwnFile(declared.file)) return undefined;
+  const key = factKeyOf(ctx.types, declared, callee);
+  return key.kind === "named" ? factLineText(key, '{ rejects: ["Error"] }') : undefined;
+}
 
 /** The JSDoc tag a project writes on a function, a prop or a function type that never rejects. */
 export const NEVER_REJECTS = "neverRejects";
@@ -74,8 +89,8 @@ export function cannotRun(statement: ts.ThrowStatement, ctx: FileContext): boole
 }
 
 /**
- * Whether awaiting `expression` can reject, as far as this file can tell: `fetch` and the
- * packages above do; a project function does when something it runs throws or awaits a call that
+ * Whether awaiting `expression` can reject, as far as this file can tell: the platform's `fetch`
+ * does; a project function does when something it runs throws or awaits a call that
  * rejects, outside a `try` that catches; the config's `facts` say so for a package function. A
  * promise that settles with its error in the value (`unwrap`, RTK Query) does not, nor does a call
  * the project tags `@neverRejects`. Anything else
@@ -102,12 +117,16 @@ export function isJsonParse(call: ts.CallExpression): boolean {
  * value, a promise held in a variable, a project function deeper than it follows) counts as able
  * to reject. The pending rule asks the default (false); `async/handler-rejection-lost` asks with
  * true, so it follows the project's own functions and still reports what it cannot see into.
+ * `unstatedRejects`: a package function no `facts` line states counts as able to reject, and
+ * nothing else that is unknown does; the pending rule asks with it to say "not checked" where only
+ * such a call decides.
  */
 export function rejectionsOf(
   ctx: FileContext,
-  options: { readonly unknownRejects?: boolean } = {},
+  options: { readonly unknownRejects?: boolean; readonly unstatedRejects?: boolean } = {},
 ): Rejections {
   const unknown = options.unknownRejects === true;
+  const unstated = options.unstatedRejects === true;
   const memo = new Map<ts.Node, boolean>();
   // A function being read when it is reached again (recursion): what it does is not known yet, so
   // the answer does not depend on which function was read first.
@@ -231,24 +250,45 @@ export function rejectionsOf(
 
   const packageRejects = (call: ts.CallExpression, declared: { file: string; node: ts.Node }) => {
     // The global `fetch`, declared by TypeScript's own lib or Node's types.
-    if (ts.isIdentifier(call.expression) && call.expression.text === "fetch") return true;
+    if (
+      ts.isIdentifier(call.expression) &&
+      call.expression.text === "fetch" &&
+      ctx.types.isPlatformName(call.expression)
+    ) {
+      return true;
+    }
     const packageName = ctx.types.packageOf(declared.file);
     // TypeScript's own lib: `response.json()` rejects, `Promise.resolve(x)` does not; not told apart.
     if (packageName === undefined) return unknown;
-    const facts = ctx.facts[packageName];
-    const names = pathOf(declared.node);
-    const entry = facts?.[names.join(".")] ?? facts?.[names.at(-1) ?? ""];
-    // An entry that says nothing about failures (only `returns`) does not say it cannot fail.
-    if (entry !== undefined && (entry.rejects !== undefined || entry.throws !== undefined)) {
-      return (entry.rejects ?? []).length > 0 || (entry.throws ?? []).length > 0;
+    const callee = stripParentheses(call.expression);
+    const receiver = ts.isPropertyAccessExpression(callee) ? callee.expression : undefined;
+    const found = declarationFactOf(
+      ctx,
+      receiver === undefined ? declared : { ...declared, receiver },
+      "rejects",
+    );
+    if (found?.kind === "unread") {
+      reportWithheld(ctx, found, call, `whether \`${shownCall(call, ctx)}\` can reject`);
+      return unknown;
     }
-    return REJECTING_PACKAGES.has(packageName) || unknown;
+    const entry = found?.fact;
+    // Kinds are strict: only `rejects` says whether the promise rejects. A class the call throws
+    // before it returns the promise fails it too; a line without `rejects` does not say it cannot.
+    if ((entry?.throws ?? []).length > 0) return true;
+    if (entry?.rejects !== undefined) return entry.rejects.length > 0;
+    // No contract says whether it rejects: the config's `facts` can (0041).
+    return unstated || unknown;
   };
 
   const callRejects = (call: ts.CallExpression): boolean => {
     if (ctx.types.settlesWithError(call)) return false;
     // The facts say so: `neverRejects: true` for the package function.
-    if (neverRejectsFactOf(call, ctx) !== undefined) return false;
+    const stated = neverRejectsFactOf(call, ctx);
+    if (stated?.kind === "unread") {
+      reportWithheld(ctx, stated, call, `whether \`${shownCall(call, ctx)}\` can reject`);
+    } else if (stated !== undefined) {
+      return false;
+    }
     // The project says so: `/** @neverRejects */` on the function, the prop or its function type.
     if (ctx.types.calleeTags(call).includes(NEVER_REJECTS)) return false;
     const callee = stripParentheses(call.expression);

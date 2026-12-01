@@ -1,9 +1,15 @@
 import ts from "@stateward/core/typescript";
 import {
+  codeOnOneLine,
+  declarationFactOf,
   defineRule,
+  factKeyOf,
+  factLineText,
   matchesName,
   neverRejectsFactOf,
   option,
+  reportWithheld,
+  type FactKey,
   type FileContext,
   type OptionsOf,
   type SymbolRef,
@@ -15,7 +21,6 @@ import {
   scanRunning,
   sameFileFunction,
   stripParentheses,
-  pathOf,
 } from "./syntax.js";
 import { fitted, withExample } from "./text.js";
 import { checkNeverRejects } from "./never-rejects.js";
@@ -330,6 +335,14 @@ function returnsPromise(expression: ts.Expression, ctx: FileContext): boolean {
   return declared !== undefined && hasModifier(declared, ts.SyntaxKind.AsyncKeyword);
 }
 
+/** A call or promise as a message quotes it: its text on one line, a call's arguments as `…`. */
+function callText(node: ts.Expression, ctx: FileContext): string {
+  const text = ts.isCallExpression(node)
+    ? `${node.expression.getText(ctx.sourceFile)}(…)`
+    : node.getText(ctx.sourceFile);
+  return codeOnOneLine(text);
+}
+
 /**
  * Whether the config's facts say the package function called here never fails: `rejects: []`
  * (and no `throws`). The function is named as the facts name it: its path in the package's
@@ -341,11 +354,17 @@ function factsSayNeverRejects(call: ts.CallExpression, ctx: FileContext): boolea
   const symbol = ctx.types.symbolAt(name);
   const declared = symbol && ctx.types.declarationOf(symbol);
   if (declared === undefined || ctx.types.isOwnFile(declared.file)) return false;
-  const packageName = ctx.types.packageOf(declared.file);
-  const facts = packageName === undefined ? undefined : ctx.facts[packageName];
-  if (facts === undefined) return false;
-  const names = pathOf(declared.node);
-  const entry = facts[names.join(".")] ?? facts[names.at(-1) ?? ""];
+  const receiver = ts.isPropertyAccessExpression(callee) ? callee.expression : undefined;
+  const found = declarationFactOf(
+    ctx,
+    receiver === undefined ? declared : { ...declared, receiver },
+    "rejects",
+  );
+  if (found?.kind === "unread") {
+    reportWithheld(ctx, found, call, `whether \`${callText(call, ctx)}\` can reject`);
+    return false;
+  }
+  const entry = found?.fact;
   return entry?.rejects?.length === 0 && (entry.throws ?? []).length === 0;
 }
 
@@ -358,7 +377,12 @@ function factsSayNeverRejects(call: ts.CallExpression, ctx: FileContext): boolea
 function neverRejects(expression: ts.Expression, ctx: FileContext): boolean {
   const code = stripParentheses(expression);
   if (ctx.types.settlesWithError(code)) return true;
-  if (neverRejectsFactOf(code, ctx) !== undefined) return true;
+  const stated = neverRejectsFactOf(code, ctx);
+  if (stated?.kind === "unread") {
+    reportWithheld(ctx, stated, code, `whether \`${callText(code, ctx)}\` can reject`);
+  } else if (stated !== undefined) {
+    return true;
+  }
   return (
     ts.isCallExpression(code) &&
     (factsSayNeverRejects(code, ctx) || ctx.types.calleeTags(code).includes(NEVER_REJECTS))
@@ -463,7 +487,7 @@ function failingStatement(
 function declaredAs(
   failure: Failure,
   ctx: FileContext,
-): { kind: "project"; name: string } | { kind: "package"; name: string; path: string } | undefined {
+): { kind: "project"; name: string } | { kind: "package"; name: string; key: FactKey } | undefined {
   const call = stripParentheses(failure.code);
   if (failure.kind !== "await" || !ts.isCallExpression(call)) return undefined;
   const callee = stripParentheses(call.expression);
@@ -474,12 +498,9 @@ function declaredAs(
   if (declared === undefined) return undefined;
   if (ctx.types.isOwnFile(declared.file)) return { kind: "project", name: name.text };
   // The language's own declarations (`fetch`, `Promise.all`) belong to no package to give facts for.
-  const packageName = /(?:^|[\\/])lib\.[^\\/]*\.d\.ts$/.test(declared.file)
-    ? undefined
-    : ctx.types.packageOf(declared.file);
-  return packageName === undefined
-    ? undefined
-    : { kind: "package", name: packageName, path: pathOf(declared.node).join(".") };
+  if (/(?:^|[\\/])lib\.[^\\/]*\.d\.ts$/.test(declared.file)) return undefined;
+  // The `facts` key that resolves to the function, as the file imports it.
+  return { kind: "package", name: name.text, key: factKeyOf(ctx.types, declared, callee) };
 }
 
 function hint(handler: Handler, failure: Failure, ctx: FileContext): string {
@@ -501,9 +522,10 @@ function hint(handler: Handler, failure: Failure, ctx: FileContext): string {
       text: `or, if \`${declared.name}\` shows or records its own failures, tag it with \`@${NEVER_REJECTS}\` in its JSDoc: stateward then proves the tag and trusts it at its callers`,
       example: [],
     });
-  } else if (declared?.kind === "package") {
+  } else if (declared?.kind === "package" && declared.key.kind === "named") {
+    const { key } = declared;
     ways.push({
-      text: `or, if \`${declared.path}\` of \`${declared.name}\` never rejects, state it in the config: \`facts: { "${declared.name}": { "${declared.path}": { rejects: [] } } }\``,
+      text: `or, if \`${key.name}\` of \`${key.module}\` never rejects, state it in the config: \`${factLineText(key, "{ rejects: [] }")}\``,
       example: [],
     });
   }

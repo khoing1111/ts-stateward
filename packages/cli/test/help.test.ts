@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { parseArgs } from "../src/args.js";
 import {
   COMMAND_HELP,
@@ -10,13 +13,21 @@ import {
 import { main, unknownRuleMessage } from "../src/main.js";
 import type { ExitCode } from "../src/main.js";
 
+/** A folder with no stateward config at or above it: no pack adds a command there. */
+const noConfig = mkdtempSync(path.join(tmpdir(), "stateward-help-"));
+
+afterAll(() => {
+  rmSync(noConfig, { recursive: true, force: true });
+});
+
 async function run(
   argv: readonly string[],
+  cwd: string = process.cwd(),
 ): Promise<{ code: ExitCode; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
   const code = await main(argv, {
-    cwd: process.cwd(),
+    cwd,
     stdout: (text) => (stdout += text),
     stderr: (text) => (stderr += text),
     color: false,
@@ -27,7 +38,7 @@ async function run(
 
 describe("help", () => {
   it("lists every command with a sentence, and how to get more", async () => {
-    const { code, stdout } = await run(["--help"]);
+    const { code, stdout } = await run(["--help"], noConfig);
     expect(code).toBe(0);
     expect(stdout).toBe(overviewHelp());
     for (const name of Object.keys(COMMAND_HELP)) expect(stdout).toContain(`  ${name} `);
@@ -111,7 +122,7 @@ describe("help", () => {
   });
 
   it("after an unknown command points at --help in one line", async () => {
-    const { code, stderr } = await run(["foo"]);
+    const { code, stderr } = await run(["foo"], noConfig);
     expect(code).toBe(2);
     expect(stderr).toBe(
       'stateward: unknown command "foo"\nRun `stateward --help` for the commands.\n',
@@ -129,15 +140,30 @@ describe("help", () => {
 describe("unknownRuleMessage", () => {
   it("suggests the ids that end in what was typed", () => {
     expect(
-      unknownRuleMessage("table-type-too-loose", ["guards/a", "records/table-type-too-loose"]),
+      unknownRuleMessage(
+        "table-type-too-loose",
+        ["guards/a", "records/table-type-too-loose"],
+        new Map(),
+      ),
     ).toBe(
       'unknown rule "table-type-too-loose"; did you mean records/table-type-too-loose? known rules: guards/a, records/table-type-too-loose',
     );
   });
 
   it("says nothing extra when nothing is close", () => {
-    expect(unknownRuleMessage("nope", ["guards/a"])).toBe(
+    expect(unknownRuleMessage("nope", ["guards/a"], new Map())).toBe(
       'unknown rule "nope"; known rules: guards/a',
     );
+  });
+
+  it("says a rule a release removed was removed (`explain`, `check --rule`)", () => {
+    expect(
+      unknownRuleMessage(
+        "errors/narrow-try",
+        ["errors/a"],
+        new Map(),
+        new Set(["errors/narrow-try"]),
+      ),
+    ).toBe("`errors/narrow-try` was removed from stateward; it has no page and nothing to run");
   });
 });

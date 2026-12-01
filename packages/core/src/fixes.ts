@@ -1,6 +1,6 @@
 import type { ProjectUnit } from "./backend/typescript6.js";
 import { toTypeScriptPath } from "./backend/typescript6.js";
-import { sha1 } from "./cache.js";
+import { sha1, useKey } from "./cache.js";
 import type { ResultCache } from "./cache.js";
 import type {
   Finding,
@@ -130,6 +130,7 @@ function tryInUnit(unit: ProjectUnit, trials: readonly Trial[], cache: ResultCac
       }
       const key = verdictKey(unit, form);
       const known = key === undefined ? undefined : cache.verdicts.get(key);
+      if (key !== undefined) useKey(cache, key);
       if (known !== undefined) settle(trial, known);
     }
     const left = open();
@@ -158,6 +159,7 @@ function tryInUnit(unit: ProjectUnit, trials: readonly Trial[], cache: ResultCac
       const plain = verdict.kind !== "compiles" || verdict.removesImports === undefined;
       if (key !== undefined && verdict.kind !== "unchecked" && plain) {
         cache.verdicts.set(key, verdict);
+        useKey(cache, key);
         cache.changed = true;
       }
       settle(trial, verdict);

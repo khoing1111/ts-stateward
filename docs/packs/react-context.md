@@ -16,7 +16,7 @@ Each rule's page has its options and what it does not catch. One rule or a whole
 
 ## Rules
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [fake-default-value](../rules/react-context/fake-default-value.md) | a context created with a cast or `{}` as its default, such as `{} as Theme` or `null!` | Reports a context created with a cast or an empty object as its default (`{} as Theme`, `null!`): a component rendered outside the Provider reads that value, and its type says it is complete. | Coverage | info | error |
 | [provider-missing](../rules/react-context/provider-missing.md) | a component that reads a required context, rendered with no Provider above it | Reports a component that reads a required context and is rendered with no Provider of that context above it; the notes show the render path from the entry point. | Core | error | error |

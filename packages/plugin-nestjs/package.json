@@ -1,0 +1,63 @@
+{
+  "name": "@stateward/plugin-nestjs",
+  "version": "1.3.0",
+  "description": "stateward rules for NestJS (experimental): what handlers receive and send, guards, provider scopes and config reads, checked against their types.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/khoing1111/ts-stateward.git",
+    "directory": "packages/plugin-nestjs"
+  },
+  "homepage": "https://github.com/khoing1111/ts-stateward/tree/main/packages/plugin-nestjs#readme",
+  "bugs": {
+    "url": "https://github.com/khoing1111/ts-stateward/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/test",
+    "!dist/**/*.map",
+    "!dist/**/*.tsbuildinfo"
+  ],
+  "dependencies": {
+    "@stateward/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@stateward/plugin-errors": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "@stateward/plugin-errors": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@nestjs/common": "12.5.1",
+    "@nestjs/config": "12.1.1",
+    "@nestjs/core": "12.5.1",
+    "@nestjs/mapped-types": "12.0.1",
+    "@nestjs/passport": "12.0.2",
+    "@nestjs/platform-express": "12.5.1",
+    "@nestjs/schedule": "12.0.4",
+    "@stateward/plugin-errors": "workspace:*",
+    "class-transformer": "0.5.1",
+    "class-validator": "0.14.4",
+    "joi": "18.3.2",
+    "passport": "0.7.0",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "stateward": "workspace:*",
+    "typeorm": "0.3.17"
+  }
+}

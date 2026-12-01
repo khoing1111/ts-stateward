@@ -2,28 +2,59 @@
 // do not share code. A fix in one belongs in the other.
 /**
  * What the render-stability rules know of packages' hooks (library knowledge lives in the
- * plugin). A hook is recognised by the package that declares it, never by its name alone, so a
- * project's own `useNavigate` is read like any other hook of the project.
+ * plugin), as data: each entry is what the package's documentation states, for the versions whose
+ * documentation states it. A hook is recognised by the declaration its `facts` key resolves to
+ * (`TypeQueries.factTarget`), never by its name, so a project's own `useDispatch` is read like any
+ * other hook of the project. On a version outside the range, or one that is not known, the hook is
+ * a package's like any other: nothing is said about its value.
  */
+import { packageVersionOf, versionSatisfies, type TypeQueries } from "@stateward/core";
+import type ts from "@stateward/core/typescript";
 
-/** The hooks whose whole result is the same value each render, by package. */
-const STABLE_RESULTS: Readonly<Record<string, ReadonlySet<string>>> = {
-  // `useDispatch()` is the store's `dispatch`; `useStore()` the store itself.
-  "react-redux": new Set(["useDispatch", "useStore"]),
-  // `useNavigate()` keeps its identity (React Router's data and declarative modes alike).
-  "react-router": new Set(["useNavigate"]),
-  "react-router-dom": new Set(["useNavigate"]),
+/** A hook whose whole result is the same value each render, with where the documentation says so. */
+type StableResult = {
+  readonly module: string;
+  readonly name: string;
+  /** The package versions whose documentation states it (semver). */
+  readonly versions: string;
+  readonly evidence: string;
 };
+
+// React Router's `useNavigate` is not listed: its documentation says it keeps its identity only in
+// Data and Framework mode, which the code at the call does not state (`stableHooks` can).
+const STABLE_RESULTS: readonly StableResult[] = [
+  {
+    module: "react-redux",
+    name: "useDispatch",
+    // The hooks API was added in 7.1.0; 9.x is the current major.
+    versions: ">=7.1.0 <10",
+    evidence:
+      'https://react-redux.js.org/api/hooks#usedispatch: "The `dispatch` function reference will be stable as long as the same store instance is being passed to the `<Provider>`."',
+  },
+  {
+    module: "react-redux",
+    name: "useStore",
+    versions: ">=7.1.0 <10",
+    evidence:
+      'https://react-redux.js.org/api/hooks#usestore: "This hook returns a reference to the same Redux store that was passed in to the `<Provider>` component."',
+  },
+];
 
 /**
  * What a package's function returns as the render-stability rules see it: `stable` when the
- * package keeps it the same each render, `package` otherwise (a package's value: not read, nothing
- * said about it).
- *
- * RTK Query's generated hooks (`useGetItemsQuery`, `useSaveItemMutation`, `useLazyGetItemsQuery`)
- * are the package's: their triggers and `refetch` keep their identity, and `data` stays the same
- * object while the cached result does not change, so a dependency on any of them is fine.
+ * package's documentation says it is the same each render, for the version the project at
+ * `project` runs; `package` otherwise (a package's value: not read, nothing said about it).
  */
-export function packageHookValue(owner: string, name: string): "stable" | "package" {
-  return STABLE_RESULTS[owner]?.has(name) === true ? "stable" : "package";
+export function packageHookValue(
+  types: TypeQueries,
+  project: string,
+  declared: { readonly node: ts.Node },
+): "stable" | "package" {
+  const entry = STABLE_RESULTS.find((one) => {
+    const target = types.factTarget(one.module, one.name);
+    return target.kind === "found" && target.declarations.has(declared.node);
+  });
+  if (entry === undefined) return "package";
+  const runs = packageVersionOf({ file: project }, entry.module);
+  return versionSatisfies(runs, entry.versions) === true ? "stable" : "package";
 }

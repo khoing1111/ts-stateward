@@ -9,13 +9,13 @@ function reducer(items: string[], item: string): string[] {
   return [...items, item];
 }
 
-/** The React Compiler memoizes the literal by what it reads: `dispatch` never changes. */
+/** A literal written in the render: the proof of `Stable` does not rest on the React Compiler. */
 export function OverDispatch({ children }: { children: ReactNode }) {
   const [, dispatch] = useReducer(reducer, []);
   return <ActionsContext value={{ add: dispatch, count: 0 }}>{children}</ActionsContext>;
 }
 
-/** It reads `items`, state: the memoized value changes with it. */
+/** It reads `items`, state: a new object every render too. */
 export function OverState({ children }: { children: ReactNode }) {
   const [items, dispatch] = useReducer(reducer, []);
   return <ActionsContext value={{ add: dispatch, count: items.length }}>{children}</ActionsContext>;

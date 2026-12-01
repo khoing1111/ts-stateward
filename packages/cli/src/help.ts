@@ -56,9 +56,12 @@ export const COMMAND_HELP = {
       ],
       [
         "--fix",
-        "apply the fixes that are safe without review, check again, and say what is left; with --rule, --group and --changed it fixes only those; accepted (baselined) problems are not fixed",
+        "apply the fixes that are safe without review, check again, and say what is left; also renames old rule ids in the config, and in a terminal writes the `facts` lines you choose for the places not checked; with --rule, --group and --changed it fixes only those; accepted (baselined) problems are not fixed",
       ],
-      ["--dry-run", "with --fix: print what would change as a diff and write nothing"],
+      [
+        "--dry-run",
+        "with --fix: print what would change as a diff, the config's renames included, and write nothing; the `facts` lines are only counted",
+      ],
       [
         "--verify-fixes",
         'with --format json: try each fix on a copy of the code and mark it "verified": true or false, listing the ones that do not compile under "rejected" (slower: by default fixes are listed with "verified": null, not tried; --fix and the editor always try them)',
@@ -107,10 +110,19 @@ export const COMMAND_HELP = {
     example: ["stateward next", "turn on the next rule; then run `stateward check`"],
   },
   coverage: {
-    usage: "coverage [--format pretty|json] [--no-cache] [--config <file>] [--cwd <dir>]",
+    usage: "coverage [--facts] [--format pretty|json] [--no-cache] [--config <file>] [--cwd <dir>]",
     summary:
       "Show, per pack, the code stateward cannot check yet, and the change that would let it.",
-    options: [FORMAT, NO_CACHE, CONFIG, CWD],
+    options: [
+      [
+        "--facts",
+        "list the package functions and classes whose calls are not checked for want of a `facts` line, most findings first, and end with the lines to paste",
+      ],
+      FORMAT,
+      NO_CACHE,
+      CONFIG,
+      CWD,
+    ],
     example: ["stateward coverage", "see what is not checked yet"],
   },
   init: {
@@ -121,7 +133,7 @@ export const COMMAND_HELP = {
     options: [
       [
         "--packs <list>",
-        "the packs to use, comma separated: unions, records, async, react-context, errors, ownership, reducers, react",
+        "the packs to use, comma separated: unions, records, async, react-context, errors, ownership, reducers, react, nestjs, typeorm, node",
       ],
       ["--preset recommended|strict", "how strict the rules are"],
       ["--yes", "ask nothing and take the suggested answers"],
@@ -162,7 +174,7 @@ export const COMMAND_HELP = {
   cache: {
     usage: "cache stats|clean [--cwd <dir>]",
     summary:
-      "Show the size of, or delete, stateward's caches: what libraries throw, shared by all your projects (at most 200 MB, or STATEWARD_PACKAGE_CACHE_MAX_MB), and this project's earlier results (at most 200 MB, or STATEWARD_CACHE_MAX_MB). Past its limit, a cache drops what was used longest ago.",
+      "Show the size of, or delete, the cache of this project's earlier results (at most 200 MB, or STATEWARD_CACHE_MAX_MB). Past its limit, the cache drops what was used longest ago.",
     options: [CWD],
     example: ["stateward cache clean", "free the space it uses"],
   },
@@ -180,9 +192,55 @@ ${Object.values(COMMAND_HELP)
   .map((help) => `  stateward ${help.usage}`)
   .join("\n")}`;
 
-export function overviewHelp(): string {
+/** A command a pack adds (`Plugin.reports`): its name, its pack, and what it shows. */
+export type PackCommand = { readonly name: string; readonly pack: string; readonly help: string };
+
+/**
+ * What `--help` says of the commands packs add: the list from the project's config, or why there
+ * is none to show (no config there, or a config that does not load).
+ */
+export type PackCommands =
+  | { readonly kind: "listed"; readonly commands: readonly PackCommand[] }
+  | { readonly kind: "no-config" }
+  | { readonly kind: "config-error" };
+
+const PACK_COMMAND_OPTIONS = [FORMAT, NO_CACHE, CONFIG, CWD] as const;
+
+function packCommandUsage(name: string): string {
+  return `${name} [--format pretty|json] [--no-cache] [--config <file>] [--cwd <dir>]`;
+}
+
+function packCommandLines(packs: PackCommands, width: number): string[] {
+  switch (packs.kind) {
+    case "no-config":
+      return [];
+    case "config-error":
+      return [
+        "",
+        "Commands from your packs are not listed: your stateward config does not load (run `stateward check` to see why).",
+      ];
+    case "listed":
+      return packs.commands.length === 0
+        ? []
+        : [
+            "",
+            "commands from your packs:",
+            ...packs.commands.map(
+              (command) =>
+                `  ${command.name.padEnd(width)}  ${command.help} (${command.pack} pack)`,
+            ),
+          ];
+    default: {
+      const unreachable: never = packs;
+      return unreachable;
+    }
+  }
+}
+
+export function overviewHelp(packs: PackCommands = { kind: "no-config" }): string {
   const names = Object.keys(COMMAND_HELP);
-  const width = Math.max(...names.map((name) => name.length));
+  const added = packs.kind === "listed" ? packs.commands.map((command) => command.name) : [];
+  const width = Math.max(...[...names, ...added].map((name) => name.length));
   const rows = names.map((name) => {
     const summary = isHelpTopic(name) ? COMMAND_HELP[name].summary : "";
     return `  ${name.padEnd(width)}  ${summary}`;
@@ -194,6 +252,7 @@ export function overviewHelp(): string {
     "",
     "commands:",
     ...rows,
+    ...packCommandLines(packs, width),
     "",
     "New here? Run `stateward init`, then `stateward plan` to see where to start.",
     "`stateward <command> --help` shows a command's options; `stateward --version` its version.",
@@ -218,6 +277,20 @@ export function commandHelp(topic: HelpTopic): string {
     "",
     "example:",
     `  ${help.example[0]}    # ${help.example[1]}`,
+    "",
+  ].join("\n");
+}
+
+/** `stateward <name> --help` for a command a pack adds. */
+export function packCommandHelp(command: PackCommand): string {
+  const width = Math.max(...PACK_COMMAND_OPTIONS.map(([flag]) => flag.length));
+  return [
+    `usage: stateward ${packCommandUsage(command.name)}`,
+    "",
+    `${command.help} Added by the ${command.pack} pack. Exit code: 0 when it ran, 2 when stateward could not run, or a rule failed.`,
+    "",
+    "options:",
+    ...PACK_COMMAND_OPTIONS.map(([flag, text]) => `  ${flag.padEnd(width)}  ${text}`),
     "",
   ].join("\n");
 }

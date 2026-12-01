@@ -541,6 +541,55 @@ function filledBefore(access: ts.ElementAccessExpression, sourceFile: ts.SourceF
   return false;
 }
 
+/**
+ * Whether the table is built in the function that reads it: a local variable of that function,
+ * written by index (`steps[step.id] = step`, in a loop or not) before the read.
+ */
+function filledInFunction(access: ts.ElementAccessExpression, ctx: FileContext): boolean {
+  const table = skipParentheses(access.expression);
+  if (!ts.isIdentifier(table)) return false;
+  const symbol = ctx.types.symbolAt(table);
+  if (symbol === undefined) return false;
+  let body: ts.Node | undefined;
+  for (let node: ts.Node = access.parent; !ts.isSourceFile(node); node = node.parent) {
+    if (ts.isFunctionLike(node)) {
+      body = node;
+      break;
+    }
+  }
+  if (body === undefined) return false;
+  const sameTable = (node: ts.Node): boolean =>
+    ts.isIdentifier(node) && node.text === table.text && ctx.types.symbolAt(node)?.id === symbol.id;
+  const seen = { declared: false, written: false };
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && sameTable(node.name)) seen.declared = true;
+    if (
+      ts.isElementAccessExpression(node) &&
+      node.getEnd() <= access.getStart() &&
+      sameTable(skipParentheses(node.expression)) &&
+      isWriteTarget(node)
+    ) {
+      seen.written = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(body);
+  return seen.declared && seen.written;
+}
+
+/** The hint for a table the same function fills and reads back. */
+function filledHint(
+  map: string,
+  access: ts.ElementAccessExpression,
+  sourceFile: ts.SourceFile,
+): string {
+  const key = oneLineText(access.argumentExpression, sourceFile);
+  return fitted(
+    (cut) =>
+      `\`${cut(map)}\` is filled in this function and \`${cut(map)}[${shorten(key, INSERTED_MAX)}]\` is read back: build that entry in the same pass, or keep the value you wrote`,
+  );
+}
+
 function checkAccess(
   node: ts.ElementAccessExpression,
   ignore: readonly string[],
@@ -580,8 +629,9 @@ function checkAccess(
       node,
       ...(table === undefined ? {} : { about: table }),
       message: indexedHeadline(access),
-      hint:
-        keys.length === 1 && only !== undefined
+      hint: filledInFunction(node, ctx)
+        ? filledHint(map, node, ctx.sourceFile)
+        : keys.length === 1 && only !== undefined
           ? registryHint(map, only.label)
           : indexedHint(
               map,
@@ -602,7 +652,11 @@ function checkAccess(
       missing.map((key) => key.label),
       access,
     ),
-    hint: keys.length === 1 ? constantKeyHint(map) : missingHint(map, declared),
+    hint: filledInFunction(node, ctx)
+      ? filledHint(map, node, ctx.sourceFile)
+      : keys.length === 1
+        ? constantKeyHint(map)
+        : missingHint(map, declared),
     related: declared === undefined ? [] : [keyTypeNote(map, declared)],
   });
 }

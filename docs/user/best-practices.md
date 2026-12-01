@@ -20,7 +20,7 @@ on one at a time instead, and check new code from the first day.
    $ npx stateward next
    also on, nothing to fix: records/duplicate-key, records/lookup-misses-key, ...
    on: unions/non-exhaustive-switch (1 finding, 1 fixable)
-   Every `switch` over a union handles every case: a `default` handles only the cases it allows, so a case added later is reported where it is not handled.
+   A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled.
    run stateward check to see them
    ```
 
@@ -52,8 +52,9 @@ change that breaks it fails to compile where the change is made.
 
 A `default` that returns "Unknown" also takes any status added later. When `"cancelled"` is added to
 the union, the label shows "Unknown" and nothing fails to compile. List the cases. With
-`unions/non-exhaustive-switch` on, a new case is then reported at every `switch` that does not
-handle it. Without stateward, `status satisfies never;` in the `default` makes it a type error.
+`unions/non-exhaustive-switch` on, a new case is then reported at every `switch` without a
+`default` that does not handle it; with `conventions: true` in the config, also at every `default`
+that takes it without allowing it. Without stateward, `status satisfies never;` in the `default` makes it a type error.
 
 ```ts
 export type OrderStatus = "pending" | "paid" | "shipped" | "refunded";
@@ -190,9 +191,6 @@ it cannot prove is an error, so state a guarantee only where the property holds.
 
 - **`Opaque<T, Name>` for a brand built by one check**: `OrderId`, `Positive`. Every value of it
   built outside its module, a cast or a plain value, is an error.
-- **`Release<T>` on a function whose result must be released**: a subscription, a listener, a
-  connection. A `Disposable` type states it with nothing to write, and the ownership pack knows
-  Firebase, RxJS, Redux and zustand; a `facts` line states it for another package.
 - **`Pending<T, Running>` for a state that marks work in progress**: it then settles on every way
   out of a function that sets it, and the function does not start while it runs.
 

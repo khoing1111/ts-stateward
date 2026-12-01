@@ -27,8 +27,5 @@ export function asyncFlow() {
       ),
     },
     editor: { guarantees },
-    // RTK Query resolves `cacheEntryRemoved` when the cache entry is removed and never rejects it:
-    // an `await` of it is not a way out. The ownership pack ships the same line.
-    facts: { "@reduxjs/toolkit": { cacheEntryRemoved: { neverRejects: true } } },
   });
 }

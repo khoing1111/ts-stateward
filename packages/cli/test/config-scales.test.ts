@@ -65,7 +65,8 @@ function findingsOf(stdout: string, ruleId: string): number {
 describe("stateward plan with overrides", { timeout: 20_000 }, () => {
   it("counts a rule only where it is on", async () => {
     writeConfig([
-      'export default { preset: "recommended", plugins: [unions(), records()], include: ["src/**"] };',
+      // The switches of the fixture have a `default`: the team convention that checks one is on.
+      'export default { preset: "recommended", conventions: true, plugins: [unions(), records()], include: ["src/**"] };',
     ]);
     const everywhere = await run(["plan", "--format", "json"]);
     expect(findingsOf(everywhere.stdout, SWITCH_RULE)).toBe(2);
@@ -73,6 +74,7 @@ describe("stateward plan with overrides", { timeout: 20_000 }, () => {
     writeConfig([
       "export default {",
       '  preset: "recommended",',
+      "  conventions: true,",
       "  plugins: [unions(), records()],",
       '  include: ["src/**"],',
       `  overrides: [{ files: ["src/status.ts"], rules: { "${SWITCH_RULE}": "off" } }],`,
@@ -88,6 +90,7 @@ describe("stateward plan with overrides", { timeout: 20_000 }, () => {
     writeConfig([
       "export default {",
       '  preset: "recommended",',
+      "  conventions: true,",
       "  plugins: [unions(), records()],",
       '  include: ["src/**"],',
       `  overrides: [{ files: ["src/**"], rules: { "${SWITCH_RULE}": "off" } }],`,

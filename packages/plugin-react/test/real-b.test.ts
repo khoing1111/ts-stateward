@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OptionValue } from "@stateward/core";
 import { react } from "../src/index.js";
-import { check, fixture, shown, type Shown } from "./helpers.js";
+import { check, fixture, shown, withCompiler, type Shown } from "./helpers.js";
 
 /** The shapes of a real project's first round of feedback. */
 const REAL_B = fixture("real-b");
@@ -149,7 +149,9 @@ describe("react/dependency-changes-every-render", () => {
     at: "handlers",
     message:
       "effect runs after every render: `handlers` from `bindRunHandlers(…)` is a new object each time",
-    hint: "make `{ ...run }`, an argument of `bindRunHandlers({ ...run })`, stable first, then wrap the call in `useMemo`: it is new every render too",
+    hint: withCompiler(
+      "make `{ ...run }`, an argument of `bindRunHandlers({ ...run })`, stable first, then wrap the call in `useMemo`: it is new every render too",
+    ),
     notes: [
       "RunPanel.tsx: { onStop: () => run.stop(), onRetry: () => run.retry() }: `handlers` is created on every call of `bindRunHandlers`",
     ],
@@ -157,7 +159,9 @@ describe("react/dependency-changes-every-render", () => {
   };
   it("reports a memoized function's value it cannot see is memoized", () => {
     expect(ofRule("dependency-changes-every-render").map((finding) => finding.hint)).toEqual([
-      "wrap the call in `useMemo` on its inputs: `useMemo(() => bindRunHandlers(run), [run])`",
+      withCompiler(
+        "wrap the call in `useMemo` on its inputs: `useMemo(() => bindRunHandlers(run), [run])`",
+      ),
       copied.hint,
     ]);
   });

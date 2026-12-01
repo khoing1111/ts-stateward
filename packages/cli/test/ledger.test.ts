@@ -15,7 +15,7 @@ import { prepare, removeCopies, root, run } from "./adversarial-project.js";
 
 /**
  * The reference ledger over the adversarial cases of the guarantees whose proofs read it (`Owned`,
- * `Release`, `RequiredContext`, `SingleProvider`, `Stable`, `Pending`, the typed flows of
+ * `RequiredContext`, `SingleProvider`, `Stable`, `Pending`, the typed flows of
  * `Opaque`, `OpenUnion` and `Pending` holders, and the JSDoc tags `@neverRejects`, `@throws`,
  * `@initial` and `@final`):
  *
@@ -31,7 +31,6 @@ afterAll(removeCopies);
 /** The groups of cases whose guarantees the ledger serves: one test each, so each fits its time. */
 const GROUPS = [
   "owned",
-  "release",
   "required-context",
   "single-provider",
   "stable",

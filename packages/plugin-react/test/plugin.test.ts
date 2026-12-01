@@ -14,13 +14,13 @@ describe("react", () => {
       "effect-response-race",
       "timer-runs-after-unmount",
       "closure-reads-stale-state",
-      "index-key-on-reordered-list",
+      "convention/index-key-on-reordered-list",
     ]);
     // It lists "latest wins" for the loaders of the project that effects call.
     expect(Object.keys(plugin.editor ?? {})).toEqual(["guarantees"]);
   });
 
-  it("gives each rule its kind, tier, group and severity; effect-response-race is a core proof its add-on widens, and index-key a heuristic core rule", () => {
+  it("gives each rule its kind, tier, group and severity; effect-response-race is a core proof its add-on widens, and index-key a heuristic convention rule", () => {
     expect(
       Object.entries(react().rules).map(([key, rule]) => [
         key,
@@ -41,7 +41,15 @@ describe("react", () => {
       ["effect-response-race", "file", "core", "effects", "error", null, false],
       ["timer-runs-after-unmount", "file", "core", "effects", "warning", null, false],
       ["closure-reads-stale-state", "file", "core", "state", "warning", null, false],
-      ["index-key-on-reordered-list", "file", "core", "render", "warning", null, true],
+      [
+        "convention/index-key-on-reordered-list",
+        "file",
+        "convention",
+        "render",
+        "warning",
+        null,
+        true,
+      ],
     ]);
     expect(react().rules["effect-response-race"].meta.widenedBy).toEqual(["effect-race"]);
   });

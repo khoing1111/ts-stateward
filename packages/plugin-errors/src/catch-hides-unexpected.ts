@@ -1,10 +1,22 @@
+import type { OffByDefault } from "@stateward/core";
 import ts from "@stateward/core/typescript";
-import { defineRule, option, type FileContext, type Fix, type OptionsOf } from "@stateward/core";
+import {
+  codeOnOneLine,
+  defineRule,
+  option,
+  type FileContext,
+  type Fix,
+  type OptionsOf,
+  offByDefaultText,
+} from "@stateward/core";
 import { stripParentheses } from "./syntax.js";
-import { codeList, fitted, oneLine, withExample } from "./text.js";
+import { codeList, fitted, withExample } from "./text.js";
 
 /** The group the rule belongs to in the docs and in `stateward status`. */
 export const GROUP = "catch";
+
+/** Off by default since 1.3: 4 of 7 of its findings checked on real projects were right. */
+const OFF_BY_DEFAULT: OffByDefault = { since: "1.3", right: 4, checked: 7 };
 
 const EXPLAIN = `# errors/catch-hides-unexpected
 
@@ -66,8 +78,11 @@ A \`catch\` that handles \`NotFoundError\` and \`AuthError\` and has no last bra
 
 ## Turn it on or off
 
+${offByDefaultText(OFF_BY_DEFAULT)}
+
 \`\`\`ts
-rules: { "errors/catch-hides-unexpected": "off" } // or "warning"
+addons: ["errors/catch-hides-unexpected"]
+rules: { "errors/catch-hides-unexpected": "warning" } // on, as a warning
 rules: { "errors/catch-hides-unexpected": ["error", { restUsesError: true }] } // the last branch must use the error
 \`\`\`
 `;
@@ -101,7 +116,7 @@ function instanceOfClasses(
   if (operator === ts.SyntaxKind.InstanceOfKeyword) {
     const subject = stripParentheses(node.left);
     return ts.isIdentifier(subject) && subject.text === variable
-      ? [oneLine(stripParentheses(node.right).getText(sourceFile))]
+      ? [codeOnOneLine(stripParentheses(node.right).getText(sourceFile))]
       : [];
   }
   if (
@@ -353,7 +368,9 @@ export const catchHidesUnexpected = defineRule({
       "A `catch` that tests some error classes and has no last branch ignores every other error, bugs included; rethrowing the rest keeps them visible.",
     summary: "a `catch` that handles some error classes with `instanceof` and ignores the rest",
     defaultSeverity: "error",
-    tier: "core",
+    tier: "addon",
+    addon: "catch-hides-unexpected",
+    offByDefault: OFF_BY_DEFAULT,
     group: GROUP,
     options: OPTIONS,
     explain: EXPLAIN,

@@ -55,11 +55,11 @@ export function packagesCalled(summaries: ReadonlyMap<string, Json>): readonly L
       functions: new Map<string, { source: FactSource; unknown: Set<string> }>(),
     };
     byPackage.set(key, entry);
-    const fn = entry.functions.get(facts.fn) ?? {
+    const fn = entry.functions.get(facts.key.name) ?? {
       source: facts.source,
       unknown: new Set<string>(),
     };
-    entry.functions.set(facts.fn, fn);
+    entry.functions.set(facts.key.name, fn);
     for (const reason of [...facts.throws.unknown, ...facts.rejects.unknown])
       fn.unknown.add(reason);
   }

@@ -1,9 +1,4 @@
-import type {
-  FactSource,
-  LibraryUse,
-  PackageCacheStats,
-  ResultsCacheStats,
-} from "@stateward/core/internal";
+import type { FactSource, LibraryUse, ResultsCacheStats } from "@stateward/core/internal";
 
 /**
  * `stateward deps`: per package the project
@@ -12,7 +7,7 @@ import type {
  */
 
 /** In order of trust, as a package with facts from several sources lists them. */
-const SOURCES: readonly FactSource[] = ["config", "declared", "inferred", "unknown"];
+const SOURCES: readonly FactSource[] = ["config", "shipped", "unknown"];
 
 /** At most this many unknown functions are named per package; the rest are counted. */
 const MAX_NAMED = 3;
@@ -20,7 +15,7 @@ const MAX_NAMED = 3;
 export type DepsRow = {
   readonly package: string;
   readonly version: string;
-  /** `declared`, or `declared+inferred` when its functions are known from several sources. */
+  /** `config`, or `config+shipped` when its functions are known from several sources. */
   readonly facts: string;
   readonly called: number;
   readonly mapped: number;
@@ -60,19 +55,29 @@ export function buildDeps(uses: readonly LibraryUse[]): readonly DepsRow[] {
   );
 }
 
-/** `minified; add facts in your config`, or `1: format (calls a callback)`. */
+/** "a", "a and b", "a, b and c". */
+function andList(items: readonly string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1) ?? ""}`;
+}
+
+/** `minified: get; add facts in your config`, or `1: format (calls a callback)`. */
 function why(row: DepsRow): string {
   if (row.unknown.length === 0) return "";
   const reasons = new Set(row.unknown.flatMap((one) => one.reasons));
   const [only] = reasons;
+  const rest = row.unknown.length - MAX_NAMED;
+  const more = rest > 0 ? [`${String(rest)} more`] : [];
+  const all = rest > 0 ? " (`stateward deps --format json` lists every one)" : "";
+  // A facts line is keyed by the function's path, so each unknown is named.
   if (row.mapped === 0 && reasons.size === 1 && only !== undefined) {
-    return `${only}; add facts in your config`;
+    const named = row.unknown.slice(0, MAX_NAMED).map((one) => one.function);
+    return `${only}: ${andList([...named, ...more])}; add facts in your config${all}`;
   }
   const named = row.unknown
     .slice(0, MAX_NAMED)
     .map((one) => `${one.function} (${one.reasons.join(", ")})`);
-  const rest = row.unknown.length - named.length;
-  return `${String(row.unknown.length)}: ${[...named, ...(rest > 0 ? [`and ${String(rest)} more`] : [])].join(", ")}`;
+  return `${String(row.unknown.length)}: ${[...named, ...(rest > 0 ? [`and ${String(rest)} more`] : [])].join(", ")}${all}`;
 }
 
 export function formatDepsPretty(rows: readonly DepsRow[]): string {
@@ -122,10 +127,6 @@ function size(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function entries(count: number): string {
-  return `${String(count)} ${count === 1 ? "entry" : "entries"}`;
-}
-
 /** The size against the limit: `12.0 MB of 200.0 MB`. */
 function sizeOf(bytes: number, limit: number): string {
   return `${size(bytes)} of at most ${size(limit)}`;
@@ -135,46 +136,27 @@ function files(count: number): string {
   return `${String(count)} ${count === 1 ? "file" : "files"}`;
 }
 
-/** `stateward cache stats`: the package cache, then the project's results cache when it has one. */
-export function formatCacheStats(
-  packages: PackageCacheStats,
-  results: ResultsCacheStats | undefined,
-): string {
-  const lines = [
-    `package cache: ${packages.dir}`,
-    `  ${entries(packages.entries)}, ${sizeOf(packages.bytes, packages.limit)} (STATEWARD_PACKAGE_CACHE_MAX_MB)`,
+/** `stateward cache stats`: the project's results cache, when it has one. */
+export function formatCacheStats(results: ResultsCacheStats | undefined): string {
+  const lines =
     results === undefined
-      ? "results cache: none for this project (it is kept in node_modules/.cache/stateward when node_modules exists, or in STATEWARD_CACHE_DIR)"
-      : `results cache: ${results.dir}`,
-    ...(results === undefined
-      ? []
+      ? [
+          "results cache: none for this project (it is kept in node_modules/.cache/stateward when node_modules exists, or in STATEWARD_CACHE_DIR)",
+        ]
       : [
+          `results cache: ${results.dir}`,
           `  ${files(results.files)}, ${sizeOf(results.bytes, results.limit)} (STATEWARD_CACHE_MAX_MB)`,
-        ]),
-  ];
+        ];
   return `${lines.join("\n")}\n`;
 }
 
-/** `stateward cache clean`: what it removed from each cache (a refusal goes to stderr, as an error). */
-export function formatCacheClean(
-  removed: PackageCacheStats | undefined,
-  results: ResultsCacheStats | undefined,
-): string {
-  const lines = [
-    ...(removed === undefined
-      ? []
-      : [
-          removed.entries === 0
-            ? `the package cache is already empty: ${removed.dir}`
-            : `removed the package cache ${removed.dir}: ${entries(removed.entries)}, ${size(removed.bytes)}`,
-        ]),
-    ...(results === undefined
-      ? []
-      : [
-          results.files === 0
-            ? `the results cache is already empty: ${results.dir}`
-            : `removed the results cache ${results.dir}: ${files(results.files)}, ${size(results.bytes)}`,
-        ]),
-  ];
-  return `${lines.join("\n")}\n`;
+/** `stateward cache clean`: what it removed from the project's results cache. */
+export function formatCacheClean(results: ResultsCacheStats | undefined): string {
+  const line =
+    results === undefined
+      ? "no results cache for this project"
+      : results.files === 0
+        ? `the results cache is already empty: ${results.dir}`
+        : `removed the results cache ${results.dir}: ${files(results.files)}, ${size(results.bytes)}`;
+  return `${line}\n`;
 }

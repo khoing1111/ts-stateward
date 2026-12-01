@@ -1,3 +1,5 @@
+import { codeOnOneLine } from "@stateward/core";
+
 /** Longest path shown in a headline; a longer one is cut from the left. */
 export const MAX_SHOWN = 40;
 
@@ -8,7 +10,7 @@ export const MAX_HINT = 140;
 
 /** On one line, and at most `max` characters: a longer text keeps `max - 1` and ends in `…`. */
 export function shorten(text: string, max: number = Number.POSITIVE_INFINITY): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
+  const oneLine = codeOnOneLine(text);
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 

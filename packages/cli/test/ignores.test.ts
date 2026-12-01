@@ -90,6 +90,31 @@ describe("stateward check and ignore comments", { timeout: 30_000 }, () => {
     );
   });
 
+  it("says a comment ignores nothing in this config when its rule has a convention option off, and --fix keeps it", async () => {
+    const config = path.join(work, "stateward.config.mjs");
+    writeFileSync(
+      config,
+      readFileSync(config, "utf8").replace("conventions: true", "conventions: false"),
+    );
+    edit((text) =>
+      text.replace(
+        '      return "Idle";\n    default:\n      return "Other";\n  }\n}\n\nexport function note',
+        '      return "Idle";\n    // stateward-ignore unions/non-exhaustive-switch: the others show alike\n    default:\n      return "Other";\n  }\n}\n\nexport function note',
+      ),
+    );
+    const checked = await run(["check"]);
+    expect(checked.stdout).toContain(
+      "warning[stateward/ignore]: ignore comment ignores nothing in this config: `unions/non-exhaustive-switch` has `hiddenCases` off",
+    );
+    expect(checked.stdout).toContain(
+      "if it is for what `hiddenCases` reports, keep it and turn the option on (`conventions: true` does); else remove it",
+    );
+    await run(["check", "--fix"]);
+    expect(readFileSync(statusPath(), "utf8")).toContain(
+      "// stateward-ignore unions/non-exhaustive-switch: the others show alike",
+    );
+  });
+
   it("--no-ignores shows the covered findings and the summary does not count them", async () => {
     ignoreLookup(": why");
     const all = await run(["check", "--no-ignores"]);

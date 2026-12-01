@@ -347,8 +347,8 @@ export function stoppedReason(ref: LedgerRef): string {
 }
 
 /**
- * "`w = watchPrices` (another name for it) is a use of `watchPrices` that stateward does not read
- * for `Release`: write it the way `stateward explain ownership/resource-not-released` shows".
+ * "`w = settings` (another name for it) is a use of `settings` that stateward does not read
+ * for `Owned`: write it the way `stateward explain ownership/state-written-outside-owner` shows".
  */
 export function unreadReason(ref: LedgerRef, ruleId: string): string {
   return `\`${ref.text}\` (${FORM_WORDS[ref.form]}) is a use of \`${ref.name}\` that stateward does not read for \`${ref.marker}\`: ${shownBy(ruleId)}`;

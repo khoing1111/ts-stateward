@@ -27,7 +27,6 @@ export default defineConfig({
   // No React code here, so no React packs.
   plugins: [unions(), records(), asyncFlow(), errors(), ownership(), reducers()],
   preset: "recommended",
-  addons: ["errors/narrow-try"],
   // Fixtures are deliberately bad code.
   exclude: ["**/test/**", "**/fixtures/**", "**/dist/**", "**/node_modules/**"],
 });

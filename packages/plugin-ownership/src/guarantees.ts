@@ -9,7 +9,6 @@ import type {
 // Types only: the rule's modules (and TypeScript) load when the rule runs, not with the plugin.
 import type { OwnedDeclaration, Place } from "./owned.js";
 import type { OpaqueSummary } from "./brand-built-outside-owner.js";
-import type { ReleaseSummary } from "./resource-not-released.js";
 import type { ParamSummary } from "./summary.js";
 import { changedParams, keyOf } from "./params.js";
 import { KEPT_FIX } from "./text.js";
@@ -21,7 +20,6 @@ type Guarantees = NonNullable<EditorContributions["guarantees"]>;
 
 export const STATE_WRITTEN_ID = "ownership/state-written-outside-owner";
 export const BRAND_BUILT_ID = "ownership/brand-built-outside-owner";
-export const RESOURCE_ID = "ownership/resource-not-released";
 
 /** What the list reads of a file's summary: the values it states owned, and who changes them. */
 type GuaranteeSummary = {
@@ -69,12 +67,11 @@ function baseName(file: string): string {
  * summaries; nothing when the rule did not run.
  */
 export const guarantees: Guarantees = (input) =>
-  [...ownedGuarantees(input), ...opaqueGuarantees(input), ...releaseGuarantees(input)].sort(
-    (a, b) =>
-      comparePlace(
-        { file: a.location.file, start: a.location.start, end: a.location.end },
-        { file: b.location.file, start: b.location.start, end: b.location.end },
-      ),
+  [...ownedGuarantees(input), ...opaqueGuarantees(input)].sort((a, b) =>
+    comparePlace(
+      { file: a.location.file, start: a.location.start, end: a.location.end },
+      { file: b.location.file, start: b.location.start, end: b.location.end },
+    ),
   );
 
 function isOpaqueSummary(value: Json): value is OpaqueSummary {
@@ -127,94 +124,6 @@ const opaqueGuarantees: Guarantees = (input) => {
       unchecked: (unchecked.get(id) ?? []).sort((a, b) => comparePlace(a.location, b.location)),
     };
   });
-};
-
-function isReleaseSummary(value: Json): value is ReleaseSummary {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const fields = new Map<string, Json>(Object.entries(value));
-  return Array.isArray(fields.get("markers")) && Array.isArray(fields.get("calls"));
-}
-
-/**
- * Every source of the release trait in use: each function of the project stated `Release`, with
- * its calls; and each call whose trait comes from a type (`Disposable`), the config's facts or
- * stateward's facts, as its own entry, so a hover on the call says where the trait comes from.
- */
-const releaseGuarantees: Guarantees = (input) => {
-  const summaries = input.projectSummaries(RESOURCE_ID);
-  if (summaries === undefined) return [];
-  const markers = new Map<string, Place & { name: string }>();
-  const callers = new Map<string, Place[]>();
-  const unchecked = new Map<string, UncheckedPlace[]>();
-  const stated: StatedGuarantee[] = [];
-  for (const summary of summaries.values()) {
-    if (!isReleaseSummary(summary)) continue;
-    for (const one of summary.markers) markers.set(`${one.file}#${String(one.start)}`, one);
-    for (const param of summary.params ?? []) {
-      const place = { file: param.file, start: param.start, end: param.end };
-      const fnPlace = { file: param.fn.file, start: param.fn.start, end: param.fn.end };
-      stated.push({
-        guarantee: "release",
-        source: { kind: "marker" },
-        marker: "Release",
-        name: `${param.fn.name}(${param.name})`,
-        declaration: declarationId(place),
-        location: place,
-        ruleId: RESOURCE_ID,
-        promise: "the function releases, hands on or returns the parameter on every way out",
-        covers: { one: "function", many: "functions" },
-        covered: [{ name: baseName(param.fn.file), location: fnPlace }],
-        unchecked: param.unchecked === null ? [] : [{ location: place, reason: param.unchecked }],
-      });
-    }
-    for (const call of summary.calls) {
-      const place = { file: call.file, start: call.start, end: call.end };
-      if (call.declaration !== null) {
-        const id = `${call.declaration.file}#${String(call.declaration.start)}`;
-        callers.set(id, [...(callers.get(id) ?? []), place]);
-        if (call.unchecked !== null) {
-          unchecked.set(id, [
-            ...(unchecked.get(id) ?? []),
-            { location: place, reason: call.unchecked },
-          ]);
-        }
-        continue;
-      }
-      stated.push({
-        guarantee: "release",
-        source: call.source,
-        marker: call.source.kind === "type" ? call.source.name : call.callee,
-        name: `${call.callee}(…)`,
-        declaration: declarationId(place),
-        location: place,
-        ruleId: RESOURCE_ID,
-        promise: "what it returns is released",
-        covers: { one: "call", many: "calls" },
-        covered: [{ name: baseName(call.file), location: place }],
-        unchecked: call.unchecked === null ? [] : [{ location: place, reason: call.unchecked }],
-      });
-    }
-  }
-  for (const [id, declaration] of markers) {
-    const covered = (callers.get(id) ?? []).sort(comparePlace).map((place): CoveredPlace => ({
-      name: baseName(place.file),
-      location: place,
-    }));
-    stated.push({
-      guarantee: "release",
-      source: { kind: "marker" },
-      marker: "Release",
-      name: declaration.name,
-      declaration: declarationId(declaration),
-      location: { file: declaration.file, start: declaration.start, end: declaration.end },
-      ruleId: RESOURCE_ID,
-      promise: "every caller releases what it returns",
-      covers: { one: "caller", many: "callers" },
-      covered,
-      unchecked: unchecked.get(id) ?? [],
-    });
-  }
-  return stated;
 };
 
 const ownedGuarantees: Guarantees = (input) => {

@@ -12,6 +12,7 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pnpmCommand, run } from "./run.mjs";
+import { PACKAGES } from "./tarballs.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const artifacts = path.join(root, "artifacts");
@@ -19,20 +20,6 @@ const artifacts = path.join(root, "artifacts");
 // failed build leaves the files of the last good one.
 const building = path.join(root, ".scratch", "pack-next");
 const [pnpm, pnpmArgs] = pnpmCommand();
-
-const PACKAGES = [
-  "@stateward/core",
-  "stateward",
-  "@stateward/language-server",
-  "@stateward/plugin-react-context",
-  "@stateward/plugin-ownership",
-  "@stateward/plugin-errors",
-  "@stateward/plugin-unions",
-  "@stateward/plugin-reducers",
-  "@stateward/plugin-react",
-  "@stateward/plugin-async",
-  "@stateward/plugin-records",
-];
 
 function abandon() {
   rmSync(building, { recursive: true, force: true });
@@ -115,6 +102,9 @@ renameSync(building, artifacts);
 for (const file of files) {
   console.log(`${file.padEnd(48)} ${formatSize(statSync(path.join(artifacts, file)).size)}`);
 }
+
+// The release runs this to build what it publishes: the install tips are not for it.
+if (process.argv.includes("--quiet")) process.exit(0);
 
 const finalVsix = path.join(artifacts, path.basename(vsix));
 const quoted = (file) => (/\s/.test(file) ? `"${file}"` : file);

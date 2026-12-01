@@ -12,6 +12,7 @@ import {
   toDiagnostic,
   toDiagnosticSeverity,
   toHiddenDiagnostic,
+  toFactActions,
   toIgnoreAction,
   toRange,
   type FileMapper,
@@ -313,5 +314,68 @@ describe("toIgnoreAction", () => {
     for (const finding of [at("failure"), at("problem", "stateward/ignore")]) {
       expect(toIgnoreAction(finding, toDiagnostic(finding, mapper), mapper)).toBeUndefined();
     }
+  });
+});
+
+describe("toFactActions", () => {
+  const config = 'export default {\n  preset: "recommended",\n};\n';
+  const files: FileMapper = {
+    uriOf: (file) => `file://${file}`,
+    indexOf: (file) => buildLineIndex(file === "/stateward.config.ts" ? config : "x"),
+    textOf: (file) => (file === "/stateward.config.ts" ? config : "x"),
+  };
+  const finding: Finding = {
+    kind: "unknown",
+    ruleId: "nestjs/error-becomes-500",
+    message: "m",
+    hint: "h",
+    location: { file: "/a.ts", start: 0, end: 1 },
+    needs: [{ module: "typeorm", name: "Repository.save", version: "0.3.17", states: ["rejects"] }],
+  };
+
+  it("offers both lines for a need, as edits of the config file", () => {
+    const actions = toFactActions(
+      finding,
+      toDiagnostic(finding, files),
+      files,
+      "/stateward.config.ts",
+    );
+    expect(actions.map((action) => [action.title, action.edit?.changes])).toEqual([
+      [
+        "state that `Repository.save` rejects with nothing",
+        {
+          "file:///stateward.config.ts": [
+            {
+              range: { start: { line: 1, character: 24 }, end: { line: 1, character: 24 } },
+              newText:
+                '\n  facts: { typeorm: { "@versions": "0.3.17", "Repository.save": { rejects: [] } } },',
+            },
+          ],
+        },
+      ],
+      [
+        "state what `Repository.save` rejects with…",
+        {
+          "file:///stateward.config.ts": [
+            {
+              range: { start: { line: 1, character: 24 }, end: { line: 1, character: 24 } },
+              newText:
+                '\n  facts: { typeorm: { "@versions": "0.3.17", "Repository.save": { rejects: ["ErrorClass"] } } },',
+            },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  it("offers none for a finding without needs, or a config it cannot edit safely", () => {
+    const plain: Finding = { ...finding, needs: [] };
+    expect(toFactActions(plain, toDiagnostic(plain, files), files, "/stateward.config.ts")).toEqual(
+      [],
+    );
+    const computed: FileMapper = { ...files, textOf: () => "export default load();\n" };
+    expect(
+      toFactActions(finding, toDiagnostic(finding, computed), computed, "/stateward.config.ts"),
+    ).toEqual([]);
   });
 });

@@ -5,18 +5,12 @@ import type { TypeQueries } from "@stateward/core";
 const REACT_PACKAGES: ReadonlySet<string> = new Set(["react", "@types/react"]);
 
 /**
- * The packages that turn the React Compiler on: it memoizes components and hooks, so a value
- * written inline keeps its identity between renders and the render-stability rules stay silent.
+ * A render-stability hint with the way the React Compiler adds: it would memoize the value, and
+ * only the config can say that it builds the file (a dependency in package.json does not).
  */
-export const COMPILER_PACKAGES: readonly string[] = [
-  "babel-plugin-react-compiler",
-  "react-compiler-runtime",
-];
-
-/** Whether the project a file belongs to uses the React Compiler (its nearest package.json). */
-export function usesCompiler(types: TypeQueries, file: string): boolean {
-  const dependencies = types.dependenciesOf(file);
-  return COMPILER_PACKAGES.some((name) => dependencies.includes(name));
+export function withCompilerWay(hint: string): string {
+  const way = "- or, if the React Compiler compiles this file, set `reactCompiler: true`";
+  return hint.startsWith("one of\n") ? `${hint}\n${way}` : `one of\n- ${hint}\n${way}`;
 }
 
 /** The hooks that take a dependency array as their second argument. */
@@ -82,22 +76,55 @@ export function isReactCall(types: TypeQueries, node: ts.Node, name: string): bo
   return ts.isCallExpression(inner) && reactName(types, calleeName(inner.expression)) === name;
 }
 
-/** Whether a name is the platform's (declared in TypeScript's lib or a package), not the project's. */
-export function isPlatform(types: TypeQueries, node: ts.Node): boolean {
-  const symbol = types.symbolAt(node);
-  const declaration = symbol === undefined ? undefined : types.declarationOf(symbol);
-  return declaration === undefined || !types.isOwnFile(declaration.file);
+/** The name a global call is made by: `setTimeout` in `setTimeout(…)` and `window.setTimeout(…)`. */
+function globalCallee(call: ts.CallExpression): ts.Identifier | undefined {
+  const callee = unwrapped(call.expression);
+  return ts.isIdentifier(callee)
+    ? callee
+    : ts.isPropertyAccessExpression(callee) &&
+        ts.isIdentifier(callee.expression) &&
+        ts.isIdentifier(callee.name) &&
+        ["window", "globalThis", "self"].includes(callee.expression.text)
+      ? callee.name
+      : undefined;
 }
 
 /** `setTimeout` for `setTimeout(…)` and `window.setTimeout(…)`. */
 export function globalCallName(types: TypeQueries, call: ts.CallExpression): string | undefined {
-  const callee = unwrapped(call.expression);
-  const name = ts.isIdentifier(callee)
-    ? callee
-    : ts.isPropertyAccessExpression(callee) &&
-        ts.isIdentifier(callee.expression) &&
-        ["window", "globalThis", "self"].includes(callee.expression.text)
-      ? callee.name
-      : undefined;
-  return name !== undefined && isPlatform(types, name) ? name.text : undefined;
+  const name = globalCallee(call);
+  // Read from the declaration: a project's or a package's `setTimeout` is not the platform's.
+  return name !== undefined && types.isPlatformName(name) ? name.text : undefined;
+}
+
+/**
+ * A global call of one of `names` that a package outside the platform declares (`setInterval`
+ * from a package's `declare global`): its name and those packages. The call cannot be read as the
+ * platform's until the config's `platform` lists them. Undefined for any other call.
+ */
+export function packageGlobalCall(
+  types: TypeQueries,
+  call: ts.CallExpression,
+  names: ReadonlySet<string>,
+  ownPackage: string | undefined,
+): { name: string; packages: readonly string[] } | undefined {
+  const name = globalCallee(call);
+  if (name === undefined || !names.has(name.text) || types.isPlatformName(name)) return undefined;
+  const packages = types.globalPackagesOf(name).filter((one) => one !== ownPackage);
+  return packages.length === 0 ? undefined : { name: name.text, packages };
+}
+
+/**
+ * "not checked" for a call `packageGlobalCall` found: what is not checked, and the `platform` line
+ * that makes the call the platform's.
+ */
+export function packageGlobalUnknown(
+  found: { name: string; packages: readonly string[] },
+  what: string,
+): { message: string; hint: string } {
+  const names = found.packages.map((one) => `\`${one}\``).join(" and ");
+  const listed = found.packages.map((one) => JSON.stringify(one)).join(", ");
+  return {
+    message: `not checked: ${what}: \`${found.name}\` is declared by ${names}, not the platform`,
+    hint: `if ${names} gives the platform's \`${found.name}\`, add it to \`platform\` in the config: \`platform: [${listed}]\``,
+  };
 }

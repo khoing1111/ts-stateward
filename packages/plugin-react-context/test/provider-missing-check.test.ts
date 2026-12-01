@@ -27,7 +27,9 @@ function run(summaries: Map<string, Summary>, entries: readonly EntryPoint[] = [
   const unknowns: Reported[] = [];
   const ctx: ProjectContext = {
     options: {},
+    analyses: {},
     read: () => undefined,
+    unstated: () => undefined,
     report: (problem) => {
       const notes = (problem.related ?? []).map((note) => `${at(note.location)} ${note.message}`);
       problems.push({

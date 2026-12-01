@@ -1,0 +1,8 @@
+{
+  "name": "nest-six-microservice",
+  "private": true,
+  "dependencies": {
+    "@nestjs/common": "6.11.11",
+    "@nestjs/core": "6.11.11"
+  }
+}

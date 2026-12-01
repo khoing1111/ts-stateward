@@ -47,7 +47,7 @@ Every key of the config: [config.md](https://github.com/khoing1111/ts-stateward/
 
 ## Rules
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [state-cannot-leave](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/reducers/state-cannot-leave.md) | a reducer state that nothing leaves and that is not marked final | A reducer state with no way out keeps the user there for good, such as a failed payment with no retry; marking it final records that this is intended. | Core | warning | warning |
 | [state-unreachable](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/reducers/state-unreachable.md) | a state of a reducer's union that no event can lead to | A reducer state that no event leads to is code that can never run, often a step that was planned and not written. | Core | error | error |
@@ -55,8 +55,9 @@ Every key of the config: [config.md](https://github.com/khoing1111/ts-stateward/
 
 **Core** rules are on in every preset. **Coverage** rules point at code whose types do not say
 enough for stateward to check it; they are info under `recommended` and errors under `strict`.
-**Add-on** rules stay off until you list their add-on in `addons`; the table shows their severity
-once it is listed. A rule marked (guess) judges from patterns in the code, not only from types, so
+**Convention** rules check a team convention, not a fact about the code: they stay off until the
+config sets `conventions: true` or names the rule under `rules`; a convention rule that reads only what the project states is on, and silent until the project states something. **Add-on** rules stay off until
+you list their add-on in `addons`. The table shows the severity of both once they are on. A rule marked (heuristic) judges from patterns in the code, not only from types, so
 it can be wrong and is never an error unless you make it one.
 
 Each rule's page shows an example with what stateward prints for it, the fix, why it matters, what it misses, and its options. The pack's page: [docs/packs/reducers.md](https://github.com/khoing1111/ts-stateward/blob/main/docs/packs/reducers.md). Every pack's rules: [the rules index](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/README.md).

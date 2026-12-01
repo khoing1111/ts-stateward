@@ -54,9 +54,11 @@ The interval keeps the function it was given for as long as it runs, and that fu
 
 When the effect's or callback's dependencies are not written as an array in the call, which render's value the function keeps is not known, and the rule lists the place as not checked. Write the array in the call.
 
+A `setInterval` or `setTimeout` that a package's types declare as a global is not the platform's until the config's `platform` lists the package; until then the place is listed as not checked, with the line to add.
+
 ## What it does not catch
 
-It reports a setter called with an expression that reads its own state (`setCount(count + 1)`, `setItems([...items, item])`, `setFilters({ ...filters, page })`), inside a function that outlives its render: the callback of `setInterval` or `setTimeout` started in an effect whose dependencies do not list the state (or an interval started anywhere else); a listener added in such an effect with `addEventListener`, `on`, `once`, `subscribe` or `addListener`; or a `useCallback` whose dependencies do not list the state. It is silent on:
+It reports a setter called with an expression that reads its own state (`setCount(count + 1)`, `setItems([...items, item])`, `setFilters({ ...filters, page })`), inside a function that outlives its render: the callback of `setInterval` or `setTimeout` started in an effect whose dependencies do not list the state (or an interval started anywhere else); a listener added in such an effect with the platform's `addEventListener` or a method listed in `listenerMethods` (none by default: a method's name does not say that it keeps the function); or a `useCallback` whose dependencies do not list the state. It is silent on:
 
 - a plain event handler written in JSX (`onClick={() => setCount(count + 1)}`): React makes a new one on every render;
 - a `setTimeout` started in an event handler: it runs once, soon after the click;
@@ -71,13 +73,13 @@ It stays on with the React Compiler: the compiler memoizes values, but it does n
 
 ```ts
 rules: { "react/closure-reads-stale-state": "off" } // or "error"
-rules: { "react/closure-reads-stale-state": ["warning", { listenerMethods: ["addEventListener", "on", "listen"] }] } // your event bus
+rules: { "react/closure-reads-stale-state": ["warning", { listenerMethods: ["on", "listen"] }] } // your event bus
 ```
 
 Options, set as `rules: { "react/closure-reads-stale-state": ["warning", { … }] }`:
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `listenerMethods` | list of strings | `["addEventListener","on","once","subscribe","addListener"]` | Methods that keep a function to call later, like a listener (add your event bus's `listen`…). |
+| `listenerMethods` | list of strings | `[]` | Methods of your code or a package that keep a function to call later, like a listener (`on`, `subscribe`, your event bus's `listen`…). The platform's `addEventListener` is always read. |
 
 Core rule: warning under `recommended` and `strict`. Group: `react/state`.

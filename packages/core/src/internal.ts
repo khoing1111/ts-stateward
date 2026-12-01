@@ -4,6 +4,16 @@
 export * from "./index.js";
 export { isMaxMemory, isPreset, MIN_MAX_MEMORY } from "./config.js";
 export {
+  FACT_CHOICES,
+  applyConfigEdit,
+  factChoiceTitle,
+  factLineEdit,
+  factLineFixes,
+  factValueText,
+} from "./fact-lines.js";
+export type { ConfigEdit, FactChoice, FactLineFix } from "./fact-lines.js";
+export { PLACEHOLDER_CLASS } from "./package-facts.js";
+export {
   CONFIG_FILE_NAMES,
   CONFIG_FILE_PATTERN,
   DEFAULT_CONFIG_FILE,
@@ -16,6 +26,7 @@ export {
   RuleDeclarationError,
   RuleLoadError,
   RuleNotLoadedError,
+  RuleReadsError,
   loadAllRules,
   loadRules,
 } from "./lazy.js";
@@ -68,16 +79,7 @@ export { CACHE_FORMAT, emptyCache, parseSnapshot, toSnapshot } from "./cache.js"
 export type { CacheSnapshot, ResultCache } from "./cache.js";
 export { stronglyConnectedComponents } from "./graph.js";
 export { computeImplementationId, configLocalImports, implementationId } from "./implementation.js";
-export {
-  PACKAGE_CACHE_DEFAULT_MB,
-  PACKAGE_CACHE_MARKER,
-  cleanPackageCache,
-  packageCacheDir,
-  packageCacheLimit,
-  packageCacheStats,
-  statewardVersion,
-} from "./package-cache.js";
-export type { PackageCacheClean, PackageCacheStats } from "./package-cache.js";
+export { statewardVersion } from "./disk-cache.js";
 export {
   NothingToCheckError,
   TsconfigError,
@@ -104,4 +106,13 @@ export type { CacheEntry } from "./disk-limits.js";
 export type { RuleCost, RunTiming, TimingRecorder } from "./timing.js";
 export { hintLines, hintWithoutExamples, laidOutHint } from "./hint-lines.js";
 export type { HintLine } from "./hint-lines.js";
-export { renameNotice, renamedIdsIn, renamedRule } from "./renamed.js";
+export {
+  quotedIdLine,
+  removedNotice,
+  removedOf,
+  renameNotice,
+  renamedIdsIn,
+  renamedRule,
+  renamesOf,
+} from "./renamed.js";
+export type { Renames } from "./renamed.js";

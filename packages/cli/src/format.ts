@@ -100,6 +100,26 @@ export function quietUnknownsLine(
   return `${plural(total, "place")} not checked (${rules}); list them with \`--verbose\` or \`stateward coverage\``;
 }
 
+/**
+ * `12 places call package functions whose errors are not stated (nestjs/error-becomes-500 12);
+ * `stateward coverage --facts` lists them`: the line for the places rules judged on what is known,
+ * leaving out those calls (`CheckResult.unstated`). Undefined when there are none.
+ */
+export function unstatedLine(unstated: CheckResult["unstated"]): string | undefined {
+  if (unstated === undefined || unstated.length === 0) return undefined;
+  const byRule = new Map<string, number>();
+  for (const place of unstated) byRule.set(place.ruleId, (byRule.get(place.ruleId) ?? 0) + 1);
+  const ranked = [...byRule].sort(
+    ([a, countA], [b, countB]) => countB - countA || (a < b ? -1 : a > b ? 1 : 0),
+  );
+  const named = ranked.slice(0, RULES_NAMED).map(([rule, count]) => `${rule} ${String(count)}`);
+  const more = ranked.length - RULES_NAMED;
+  const rules =
+    more > 0 ? `${named.join(", ")} and ${plural(more, "more rule")}` : named.join(", ");
+  const verb = unstated.length === 1 ? "calls" : "call";
+  return `${plural(unstated.length, "place")} ${verb} package functions whose errors are not stated (${rules}); \`stateward coverage --facts\` lists them`;
+}
+
 /** Whether a finding counts as a warning: a warning, or a place not checked shown as one. */
 export function isWarning(finding: Finding): boolean {
   return finding.kind === "problem"
@@ -248,12 +268,16 @@ export function formatJson(
 ): string {
   const ignored = result.ignored ?? [];
   const scoped = scope === undefined ? {} : { changed: scope };
+  // The places judged without unstated package calls: counted, not listed (`CheckResult.unstated`),
+  // and always present, 0 included, so a script reads one shape.
+  const unstated = { unstated: result.unstated?.length ?? 0 };
   if (baseline === undefined && ignored.length === 0) {
     return JSON.stringify(
       {
         findings: result.findings.map((finding) => jsonFinding(finding, fixes)),
         hidden: result.hidden,
         ...scoped,
+        ...unstated,
         stats: result.stats,
       },
       null,
@@ -278,6 +302,7 @@ export function formatJson(
         ? {}
         : { baseline: { baselined: baseline.baselined.length, fixed: baseline.fixed } }),
       ...scoped,
+      ...unstated,
       stats: result.stats,
     },
     null,
@@ -421,7 +446,9 @@ function andList(items: readonly string[]): string {
 /**
  * The lines, each said once per run, for what the run could not check as a whole
  * (`CheckResult.notes`): the packs whose rules could not run because a library's types are
- * missing, and the projects without `strictNullChecks`. Empty when there is nothing to say.
+ * missing, the projects without `strictNullChecks`, and the config's facts lines that name
+ * nothing in their package or whose package's types cannot be read. Empty when there is nothing
+ * to say.
  */
 export function notesLines(notes: CheckNotes | undefined, cwd: string): readonly string[] {
   if (notes === undefined) return [];
@@ -436,7 +463,13 @@ export function notesLines(notes: CheckNotes | undefined, cwd: string): readonly
       : [
           `\`strictNullChecks\` is off in ${andList(notes.looseNulls.map((file) => `\`${displayPath(cwd, file)}\``))}, so TypeScript does not check \`null\` and \`undefined\` and some fixes prove less: ${STRICT_NULLS_REMEDY}`,
         ];
-  return [...missing, ...loose];
+  return [
+    ...missing,
+    ...loose,
+    ...notes.unmatchedFacts.map((warning) => `warning: ${warning}`),
+    ...notes.factsOutOfRange.map((warning) => `warning: ${warning}`),
+    ...notes.factsNotChecked,
+  ];
 }
 
 export function formatPretty(result: CheckResult, options: FormatOptions): string {
@@ -540,6 +573,8 @@ export function formatPretty(result: CheckResult, options: FormatOptions): strin
   }
   const quiet = quietUnknownsLine(result.findings, verbose);
   if (quiet !== undefined) lines.push(quiet);
+  const unstated = unstatedLine(result.unstated);
+  if (unstated !== undefined) lines.push(unstated);
   lines.push(...notesLines(result.notes, options.cwd));
   if (options.baseline?.outdated === true) lines.push(OUTDATED_BASELINE, "");
   const fixed = options.baseline?.fixed ?? 0;

@@ -32,6 +32,16 @@ export type CoverageReport = {
   failures: readonly { ruleId: string; message: string }[];
   /** Findings the baseline accepts: not in any count above, which are about what is new. */
   baselined: number;
+  /**
+   * The test-runner configs, relative to the working directory, whose test files could not be
+   * read: tests they name may be checked as code.
+   */
+  testConfigsNotRead: readonly string[];
+  /**
+   * The config's `facts` lines checked against their package's types: a warning for one that
+   * names nothing there, and "not checked" for one whose package's types cannot be read.
+   */
+  facts: readonly string[];
 };
 
 export type CoverageInput = {
@@ -119,7 +129,15 @@ export function buildCoverage({
   const failures = result.findings.flatMap((finding) =>
     finding.kind === "failure" ? [{ ruleId: finding.ruleId, message: finding.message }] : [],
   );
-  return { plugins, failures, baselined };
+  const testConfigsNotRead = (result.notes?.unreadTestConfigs ?? []).map((one) =>
+    displayPath(cwd, one),
+  );
+  const facts = [
+    ...(result.notes?.unmatchedFacts ?? []).map((warning) => `warning: ${warning}`),
+    ...(result.notes?.factsOutOfRange ?? []).map((warning) => `warning: ${warning}`),
+    ...(result.notes?.factsNotChecked ?? []),
+  ];
+  return { plugins, failures, baselined, testConfigsNotRead, facts };
 }
 
 export function formatCoverageJson(report: CoverageReport): string {
@@ -152,6 +170,14 @@ export function formatCoveragePretty(report: CoverageReport): string {
     for (const failure of report.failures) lines.push(`  ${failure.ruleId}: ${failure.message}`);
     lines.push("");
   }
+  for (const one of report.testConfigsNotRead) {
+    lines.push(
+      `test files not read from \`${one}\`: stateward cannot read which files it names as tests, so those may be checked as code; add them to \`exclude\``,
+    );
+  }
+  if (report.testConfigsNotRead.length > 0) lines.push("");
+  lines.push(...report.facts);
+  if (report.facts.length > 0) lines.push("");
   if (report.baselined > 0) {
     lines.push(`${plural(report.baselined, "finding")} baselined, not counted above`, "");
   }

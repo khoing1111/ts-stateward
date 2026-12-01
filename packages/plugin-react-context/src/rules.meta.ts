@@ -107,6 +107,12 @@ export const RULES = {
           description:
             "Contexts (names or globs) whose readers are few or cheap, so a new value each render is fine. Not for a context stated `Stable`: it is always checked.",
         },
+        reactCompiler: {
+          kind: "boolean",
+          default: false,
+          description:
+            "The React Compiler builds this project: it memoizes a value written in the render, so a Provider's value keeps its identity and is not reported. A context stated `Stable` is still proven from the code. stateward does not read the build config.",
+        },
       },
     },
   },

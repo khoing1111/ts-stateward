@@ -35,10 +35,13 @@ const promiseProbe: FileRule = {
           const expects = ctx.types.expectsPromiseReturn(node.initializer)
             ? " expects-promise"
             : "";
+          const release = ctx.types.methodReturnsPromiseLike(node.initializer, "release")
+            ? " release-promise"
+            : "";
           ctx.report({
             node,
             hint: "probe hint",
-            message: `${node.name.text}: ${promise}${signal}${callable}${never === "" ? "" : ` never:${never}`}${expects}`,
+            message: `${node.name.text}: ${promise}${signal}${callable}${never === "" ? "" : ` never:${never}`}${expects}${release}`,
           });
         }
       }
@@ -71,7 +74,7 @@ function project(text: string): string[] {
   return checkFixture(dir, [plugin({ probe: promiseProbe })]).findings.map((f) => f.message);
 }
 
-describe("TypeQueries.isPromiseLike, returnsPromiseLike, hasDefinedProperty, isCallable and expectsPromiseReturn", () => {
+describe("TypeQueries.isPromiseLike, returnsPromiseLike, methodReturnsPromiseLike, hasDefinedProperty, isCallable and expectsPromiseReturn", () => {
   it("tells promises, thenables and maybe-promises from other values", () => {
     expect(
       project(
@@ -100,6 +103,27 @@ describe("TypeQueries.isPromiseLike, returnsPromiseLike, hasDefinedProperty, isC
       "probeInferred: returns promise",
       "probeAsync: returns promise",
       "probeSync: returns value",
+    ]);
+  });
+
+  it("tells a method that returns a promise from one that does not, or a missing one", () => {
+    expect(
+      project(
+        [
+          "declare const runner: { release(): Promise<void> };",
+          "declare const either: { release(): Promise<void> | void };",
+          "declare const sync: { release(): void };",
+          "export const probeRunner = runner;",
+          "export const probeEither = either;",
+          "export const probeSync = sync;",
+          "export const probeNone = { close() {} };",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      "probeRunner: value release-promise",
+      "probeEither: value release-promise",
+      "probeSync: value",
+      "probeNone: value",
     ]);
   });
 

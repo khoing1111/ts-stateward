@@ -1,19 +1,19 @@
 /** The rule page of `unions/non-exhaustive-switch` (`stateward explain`, docs/rules). */
 export const EXPLAIN = `# unions/non-exhaustive-switch
 
-Every \`switch\` over a union handles every case: a \`switch\` without a \`default\` lists them all, and a \`default\` handles only the cases it allows, so a case added later is reported where it is not handled.
+A \`switch\` over a union without a \`default\` lists every case, so a case added later is reported where it is not handled.
 
 \`\`\`ts example-bad
 type Folder = "inbox" | "archive" | "newsletters";
 
-export function title(folder: Folder): string {
+export function open(folder: Folder, show: (title: string) => void): void {
   switch (folder) {
     case "inbox":
-      return "Inbox";
+      show("Inbox");
+      break;
     case "archive":
-      return "Archive";
-    default:
-      return "Mail";
+      show("Archive");
+      break;
   }
 }
 \`\`\`
@@ -23,52 +23,54 @@ Give the case its own \`case\`:
 \`\`\`ts example-good
 type Folder = "inbox" | "archive" | "newsletters";
 
-export function title(folder: Folder): string {
+export function open(folder: Folder, show: (title: string) => void): void {
   switch (folder) {
     case "inbox":
-      return "Inbox";
+      show("Inbox");
+      break;
     case "archive":
-      return "Archive";
+      show("Archive");
+      break;
     case "newsletters":
-      return "Newsletters";
-    default:
-      return "Mail";
+      show("Newsletters");
+      break;
   }
 }
 \`\`\`
 
-Or, when the \`default\` is right for it, allow it there. The check is plain TypeScript, so \`tsc\` also fails when \`folder\` can be anything else in the \`default\`:
+Or, when the case needs no code, add a \`default\` that allows it. The check is plain TypeScript, so \`tsc\` also fails when \`folder\` can be anything else in the \`default\`:
 
 \`\`\`ts
     default:
       void (folder satisfies "newsletters");
-      return "Mail";
 \`\`\`
 
-The quick fixes write either one: "Add the missing case" puts \`case "newsletters":\` before the \`default\`, so it runs the same code until you give it its own, and "Allow "newsletters" in \`default\`" writes the \`satisfies\` line. \`check --fix\` applies neither: which one is right is a decision about the code.
+The quick fixes write either one: "Add the missing case" adds \`case "newsletters":\`, and "Allow "newsletters" in \`default\`" writes the \`satisfies\` line. \`check --fix\` applies neither: which one is right is a decision about the code.
 
-A \`switch\` without a \`default\` must list every case. When TypeScript already reports the missing case (the \`switch\` ends a function that must return a value: TS2366, or TS7030 with \`noImplicitReturns\`), stateward does not report it again:
+When TypeScript already reports the missing case (the \`switch\` ends a function that must return a value: TS2366, or TS7030 with \`noImplicitReturns\`), stateward does not report it again.
 
-\`\`\`text
-error[unions/non-exhaustive-switch]: \`switch\` on \`folder\` does not handle "newsletters"
-  = fix: one of
-      - add \`case "newsletters":\` with its own code
-      - or add \`default:\` that allows it: \`default: void (folder satisfies "newsletters");\`
-\`\`\`
-
-A \`default\` that cannot be reached because every case is listed is correct and not reported. \`folder satisfies never\` in a \`default\` is read like a plain \`default\`: it is not needed with the rule on, and an existing one can stay.
+Any use in the \`default\` that TypeScript checks against a type holding only cases no \`case\` names is read the same way, from the type of the place: the value (or, for \`switch (event.type)\`, \`event\`) given to a typed variable (\`const cancel: CancelEvent = event\`), a typed parameter, or \`satisfies\`. A new member of the union then fails to compile there. A use checked against a wider type, such as the whole union, proves nothing. \`folder satisfies never\` in a \`default\` is read like a plain \`default\`.
 
 ## Why it matters
 
-A \`default\` takes every case the \`switch\` does not list, including the ones added later. When \`Folder\` gains \`"spam"\`, the code still compiles and spam is titled "Mail". With the rule on, \`"spam"\` is reported at every \`switch\` that does not handle it or allow it.
+A \`switch\` without a \`default\` runs none of its code for a case it does not list. When \`Folder\` gains \`"spam"\`, the code still compiles and opening spam shows nothing. With the rule on, \`"spam"\` is reported at every \`switch\` that does not handle it or allow it.
 
 ## What it does not catch
 
 - A \`switch\` over a type with no fixed set of values (\`string\`, \`number\`, an object), \`switch (true)\` and \`switch (typeof x)\`.
 - A union declared in a package or in TypeScript's lib, unless \`projectTypesOnly\` is \`false\`.
+- A \`default\` that handles cases no \`case\` names, unless \`conventions: true\` or \`hiddenCases\` turns that check on (below).
 - An \`if\` chain. To make one handle every case, end it with \`else { status satisfies never; }\` (TypeScript enforces it) or write it as a \`switch\`.
 
 ## Getting the best from it
+
+**A \`default\` that handles cases nobody allowed.** A \`default\` takes every case the \`switch\` does not list, including the ones added later: with \`default: return "Mail";\`, a new \`"spam"\` is titled "Mail" and nothing reports it. Requiring each such case to be listed or allowed in the \`default\` is a team convention, not a fact about the code: most \`default\`s mean "everything else" on purpose. So it is reported only with \`conventions: true\` in the config, or with the option \`hiddenCases: true\`:
+
+\`\`\`text
+error[unions/non-exhaustive-switch]: the \`default\` of the \`switch\` on \`folder\` takes "newsletters", which no \`case\` names
+\`\`\`
+
+The same two fixes apply: a \`case\` of its own, or \`void (folder satisfies "newsletters");\` in the \`default\`. A \`default\` that cannot be reached because every case is listed is correct and not reported. A \`default\` of a union stated open (below) is always checked.
 
 **Open unions.** A union that comes from outside the code (a status from a server, an event type from a package) can gain members at run time. State it where it enters, with a type in your \`src/guarantees.ts\`:
 
@@ -90,13 +92,14 @@ The \`default\` must handle the value: one that only throws, only calls a functi
 
 **Enum members by name.** A \`case "person":\` on an enum with \`PERSON = "person"\` handles that member at run time, and the rule counts it. TypeScript does not narrow an enum by its value, so it cannot check that \`switch\`: each such case gets an info with a quick fix, \`case StakeholderTypes.PERSON:\` (kind \`enum-value\`).
 
-A \`default\` that handles more than 5 cases (\`maxHidden\`), or a \`switch\` without one that misses more than 5, is reported as info: it often means "everything else". To keep a \`switch\` without a \`default\` unreported, set its kinds' severity: \`severities: { missing: "off", "many-missing": "off" }\`. To accept one \`switch\` with a reason, put \`// stateward-ignore unions/non-exhaustive-switch: <why>\` above it.
+A \`switch\` without a \`default\` that misses more than 5 cases (\`maxHidden\`), or a \`default\` that handles more (with \`hiddenCases\`), is reported as info: it often means "everything else". To keep a \`switch\` without a \`default\` unreported, set its kinds' severity: \`severities: { missing: "off", "many-missing": "off" }\`. To accept one \`switch\` with a reason, put \`// stateward-ignore unions/non-exhaustive-switch: <why>\` above it.
 
 ## Turn it on or off
 
 \`\`\`ts
 rules: { "unions/non-exhaustive-switch": "off" } // or "warning"
 rules: { "unions/non-exhaustive-switch": ["error", { ignore: ["*Event"], maxHidden: 3 }] }
+rules: { "unions/non-exhaustive-switch": ["error", { hiddenCases: true }] } // the convention alone
 \`\`\`
 
 Before 1.2 this rule was \`unions/default-hides-cases\`; the old id still works, with a warning.

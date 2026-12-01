@@ -57,7 +57,7 @@ const PACKS = [
     packageName: "@stateward/plugin-ownership",
     importName: "ownership",
     description:
-      "One owner per piece of shared state, per brand and per resource: others call the owner's functions, and what is started is released.",
+      "One owner per piece of shared state and per brand: others call the owner's functions.",
     detect: { kind: "chosen" },
   },
   {
@@ -74,6 +74,30 @@ const PACKS = [
     description:
       "Values that effects and memoized components depend on keep their identity; effects do not copy state, loop, leak or race; state updates see the latest state; flags do not stand in for one state.",
     detect: { kind: "dependency", dependencies: ["react"] },
+  },
+  {
+    name: "nestjs",
+    packageName: "@stateward/plugin-nestjs",
+    importName: "nestjs",
+    description:
+      "NestJS (experimental): what handlers receive and send, guards, provider scopes and config reads, checked against their types.",
+    detect: { kind: "chosen" },
+  },
+  {
+    name: "typeorm",
+    packageName: "@stateward/plugin-typeorm",
+    importName: "typeorm",
+    description:
+      "TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.",
+    detect: { kind: "chosen" },
+  },
+  {
+    name: "node",
+    packageName: "@stateward/plugin-node",
+    importName: "node",
+    description:
+      "Node and TypeScript backends (experimental): calls that are not given the `AbortSignal` in scope, and external data used as a type without validation.",
+    detect: { kind: "chosen" },
   },
 ] as const satisfies readonly {
   name: string;

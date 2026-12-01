@@ -23,7 +23,6 @@ const PROJECTS: Readonly<Record<string, string>> = {
   "guarantees.md react-context/provider-missing": path.join(SAMPLES, "required-context"),
   "guarantees.md ownership/state-written-outside-owner": path.join(SAMPLES, "owned"),
   "guarantees.md ownership/brand-built-outside-owner": path.join(SAMPLES, "opaque"),
-  "guarantees.md ownership/resource-not-released": path.join(SAMPLES, "release"),
   "guarantees.md async/pending-state-stuck-on-failure": path.join(SAMPLES, "pending"),
   "guarantees.md unions/non-exhaustive-switch": path.join(SAMPLES, "open-union"),
   "guarantees.md react/effect-response-race": path.join(SAMPLES, "latest-wins"),

@@ -1,7 +1,7 @@
 import ts from "@stateward/core/typescript";
 import { defineRule, matchesName, option } from "@stateward/core";
 import type { FileContext } from "@stateward/core";
-import { isReactCall, reactName, unwrapped, usesCompiler } from "./react.js";
+import { isReactCall, reactName, unwrapped, withCompilerWay } from "./react.js";
 import { notStable, whyNote } from "./stable-messages.js";
 import { markContextReferences } from "../context-reads.js";
 import { STABLE, StableScope } from "./stable.js";
@@ -62,7 +62,7 @@ It reads \`<Ctx.Provider value={…}>\`, and \`<Ctx value={…}>\` for a context
 - a value from a hook of the project (\`value={useCartState()}\`);
 - a value built from a prop the parent passes inline (\`<ThemeProvider onChange={() => …}>\`): the rule reads one file at a time, and those props are the parent's;
 - \`<Ctx value>\` for a context made by a helper other than React's \`createContext\`: only its \`<Ctx.Provider>\` form is recognised;
-- apps built with the React Compiler (\`babel-plugin-react-compiler\` or \`react-compiler-runtime\` in the nearest \`package.json\`), which keeps the value stable. A context stated \`Stable\` is still checked there.
+- apps built with the React Compiler, when the \`reactCompiler\` option says so: the compiler keeps the value stable. stateward does not guess it from \`package.json\`, since a dependency does not say that the compiler builds a given file. A context stated \`Stable\` is still proven from the code, since the compiler can skip a component.
 
 ## Getting the best from it
 
@@ -371,11 +371,16 @@ export const providerValueChangesEveryRender = defineRule({
         description:
           "Contexts (names or globs) whose readers are few or cheap, so a new value each render is fine. Not for a context stated `Stable`: it is always checked.",
       }),
+      reactCompiler: option.boolean({
+        default: false,
+        description:
+          "The React Compiler builds this project: it memoizes a value written in the render, so a Provider's value keeps its identity and is not reported. A context stated `Stable` is still proven from the code. stateward does not read the build config.",
+      }),
     },
     explain: EXPLAIN,
   },
   check(ctx) {
-    const compiled = usesCompiler(ctx.types, ctx.file);
+    const compiled = ctx.options.reactCompiler;
     const { sourceFile } = ctx;
     const scopes = new Map<ts.Node, RenderScope>();
     const stableScopes = new Map<ts.Node, StableScope>();
@@ -406,7 +411,7 @@ export const providerValueChangesEveryRender = defineRule({
             values.add(node);
             let scope = stableScopes.get(fn);
             if (scope === undefined) {
-              scope = new StableScope(ctx.types, fn, compiled);
+              scope = new StableScope(ctx.types, fn);
               stableScopes.set(fn, scope);
             }
             const { why } = scope.check(init.expression);
@@ -442,7 +447,7 @@ export const providerValueChangesEveryRender = defineRule({
                   (cut) =>
                     `\`${cut.name(context)}\` value is a new ${noun(value.what)} every render: all its readers re-render`,
                 ),
-                hint: fix.hint,
+                hint: withCompilerWay(fix.hint),
                 // The error is for a context stated `Stable`; this one is a cost, not a broken promise.
                 severity: "warning",
                 node: init.expression,

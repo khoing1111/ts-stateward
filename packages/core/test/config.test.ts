@@ -76,7 +76,10 @@ describe("parseConfig", () => {
         exclude: [
           "**/*.test.*",
           "**/*.spec.*",
+          "**/*.e2e-spec.*",
+          "**/*.integration-spec.*",
           "**/__tests__/**",
+          "**/e2e/**",
           "**/__scenarios__/**",
           "**/__fixtures__/**",
           "**/__mocks__/**",
@@ -86,18 +89,22 @@ describe("parseConfig", () => {
           "**/node_modules/**",
         ],
         replacesDefaultExclude: false,
+        platform: [],
         plugins: [probe],
         preset: undefined,
         addons: [],
+        conventions: false,
         rules: {},
         groups: {},
         ruleOptions: {},
         rollout: false,
         configDir: dir,
         facts: {},
+        factVersions: {},
         overrides: [],
         ignores: { requireReason: true, reportUnused: "warning" },
         warnings: [],
+        notes: [],
         unknowns: "info",
       },
     });
@@ -144,7 +151,76 @@ describe("parseConfig", () => {
         'facts["a"] must be an object of functions',
         'facts["b"]["f"].throws must be an array of class names',
         'facts["b"]["g"].returns must be "release" (call the returned function) or { release: "<method>" }',
-        'facts["b"]["h"] must be an object: { throws: [...], rejects: [...], returns: "release", neverRejects: true }',
+        'facts["b"]["h"] must be an object: { throws: [...], rejects: [...], returns: "release", neverRejects: true }, or, for a NestJS class, { catches: [...], authenticates: true }',
+      ],
+    });
+  });
+
+  it("keeps a class or package line, and refuses a wildcard elsewhere or with a fact about one class", () => {
+    const facts = { kit: { "*": { throws: [] }, "Store.*": { rejects: ["KitError"] } } };
+    expect(parseConfig({ plugins: [probe], facts }, dir)).toMatchObject({
+      ok: true,
+      value: { facts },
+    });
+    const result = parseConfig(
+      {
+        plugins: [probe],
+        facts: {
+          kit: {
+            "Sto*": { throws: [] },
+            "*.save": { throws: [] },
+            "Guard.*": { authenticates: true },
+            "*": { extends: "Error" },
+          },
+        },
+      },
+      dir,
+    );
+    expect(result).toEqual({
+      ok: false,
+      errors: [
+        'facts["kit"]["Sto*"]: `*` stands for every name, alone (`"*"`) or after a class (`"Repository.*"`)',
+        'facts["kit"]["*.save"]: `*` stands for every name, alone (`"*"`) or after a class (`"Repository.*"`)',
+        'facts["kit"]["Guard.*"]: `authenticates` states what one class does, so it cannot apply to `Guard.*`; give the class\'s own name as the key',
+        'facts["kit"]["*"]: `extends` states what one class does, so it cannot apply to `*`; give the class\'s own name as the key',
+      ],
+    });
+  });
+
+  it('reads a package\'s `"@versions"` range apart from its lines, and names a malformed one', () => {
+    const result = parseConfig(
+      {
+        plugins: [probe],
+        facts: { kit: { "@versions": "^3.2.0", load: { throws: ["KitError"] } } },
+      },
+      dir,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        facts: { kit: { load: { throws: ["KitError"] } } },
+        factVersions: { kit: "^3.2.0" },
+      },
+    });
+    expect(
+      parseConfig({ plugins: [probe], facts: { kit: { "@versions": "three" } } }, dir),
+    ).toEqual({
+      ok: false,
+      errors: [
+        'facts["kit"]["@versions"] must be a semver range of the versions these facts are for, such as "^3.2.0"',
+      ],
+    });
+  });
+
+  it('points `returns: "external"` to `external: true`', () => {
+    const result = parseConfig(
+      { plugins: [probe], facts: { ioredis: { "Redis.hget": { returns: "external" } } } },
+      dir,
+    );
+    expect(result).toEqual({
+      ok: false,
+      errors: [
+        'facts["ioredis"]["Redis.hget"].returns must be "release" (call the returned function) or { release: "<method>" }; did you mean `external: true`?',
       ],
     });
   });
@@ -168,6 +244,11 @@ describe("parseConfig", () => {
             c: { returns: { release: "close", extra: 1 } },
             d: { returns: { release: "un subscribe" } },
             e: { unknown: [] },
+            k: { cleanup: { argument: -1 } },
+            n: { extends: "Typed Error" },
+            o: { extends: "BaseError" },
+            p: { inheritedFacts: true },
+            q: { inheritedFacts: false },
           },
         },
       },
@@ -180,8 +261,50 @@ describe("parseConfig", () => {
         'facts["lib"]["b"].returns.release must be a method name, such as "unsubscribe"',
         'facts["lib"]["c"].returns must be "release" (call the returned function) or { release: "<method>" }',
         'facts["lib"]["d"].returns.release must be a method name, such as "unsubscribe"',
-        'facts["lib"]["e"]: unknown fact "unknown"; facts are "throws", "rejects", "returns" or "neverRejects"',
+        'facts["lib"]["e"]: unknown fact "unknown"; facts are "throws", "rejects", "returns", "neverRejects", "cleanup", "catches", "authenticates", "external", "extends" or "inheritedFacts"',
+        'facts["lib"]["k"].cleanup must be { argument: <index> }: the argument whose function returns the cleanup',
+        'facts["lib"]["n"].extends must be the name of the class it extends, as the package exports it or a platform error, such as "Error"',
+        'facts["lib"]["p"].inheritedFacts must be false (leave it out when the class\'s inherited methods do what their facts say)',
       ],
+    });
+  });
+
+  it("loads a `returns` line with the keys R132 removed, and warns once per line that they have no effect", () => {
+    // Behaviour removed by R132: `opens`, `closedBy`, `consequence`, `openState` and `held` on `returns`.
+    const returns = {
+      release: "release",
+      opens: "begin",
+      closedBy: ["commit", "rollback"],
+      consequence: "the connection stays inside the transaction",
+      openState: "isActive",
+      held: "a pooled connection",
+    };
+    const result = parseConfig(
+      {
+        plugins: [probe],
+        facts: {
+          lib: {
+            open: { returns, cleanup: { argument: 0 } },
+            plain: { returns: { release: "stop", held: "x" } },
+          },
+        },
+      },
+      dir,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        facts: {
+          lib: {
+            open: { returns: { release: "release" }, cleanup: { argument: 0 } },
+            plain: { returns: { release: "stop" } },
+          },
+        },
+        warnings: [
+          '`opens`, `closedBy`, `consequence`, `openState`, `held` were removed from stateward and have no effect; delete them from facts["lib"]["open"].returns',
+          '`held` was removed from stateward and has no effect; delete it from facts["lib"]["plain"].returns',
+        ],
+      },
     });
   });
 
@@ -339,8 +462,8 @@ describe("parseConfig", () => {
   });
 
   it.each([
-    [{ tier: undefined }, '.meta.tier must be "core", "coverage" or "addon"'],
-    [{ tier: "extra" }, '.meta.tier must be "core", "coverage" or "addon"'],
+    [{ tier: undefined }, '.meta.tier must be "core", "coverage", "convention" or "addon"'],
+    [{ tier: "extra" }, '.meta.tier must be "core", "coverage", "convention" or "addon"'],
     [{ group: undefined }, ".meta.group must name the rule's group in kebab-case"],
     [{ group: "" }, ".meta.group must name the rule's group in kebab-case"],
     [{ group: "Not Kebab" }, ".meta.group must name the rule's group in kebab-case"],

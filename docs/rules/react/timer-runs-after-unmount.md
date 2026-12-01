@@ -58,13 +58,16 @@ A `cancelAnimationFrame` needs a number, and a clear call needs more than `null`
 
 A cleanup that hands the ref to a function stateward cannot see into (`return () => stopAll(closeTimer)`), or an effect that returns a function declared outside it, is listed as not checked. Clear the ref in the cleanup itself.
 
+A `setInterval` or `setTimeout` that a package's types declare as a global is not the platform's until the config's `platform` lists the package; until then the place is listed as not checked, with the line to add.
+
 ## What it does not catch
 
-It reports a `useRef` that the component assigns `setTimeout(…)`, `setInterval(…)` or `requestAnimationFrame(…)` (also as `window.setTimeout`), anywhere in the component, when no effect cleanup clears that ref and the timer's callback (or a function of the component it calls) navigates (`navigate(…)`, `router.push(…)`, `history.replace(…)`); calls a prop or a value from `useContext`; dispatches to a store, starts a request (`fetch`, `axios`) or sends an analytics event (`track`, `analytics.…`); or writes to storage, `document` or another ref. The message names the action. A cleanup clears it when it calls `clearTimeout(ref.current)`, `clearInterval(ref.current)` or `cancelAnimationFrame(ref.current)`, directly, through a copy of the id, or through a helper declared in the component. It is silent on:
+It reports a `useRef` that the component assigns `setTimeout(…)`, `setInterval(…)` or `requestAnimationFrame(…)` (also as `window.setTimeout`), anywhere in the component, when no effect cleanup clears that ref and the timer's callback (or a function of the component it calls) calls a prop or a value from `useContext`; calls the platform's `fetch`, `navigator.sendBeacon`, `window.open` or a `document` method; or writes to storage, `document` or another ref. The platform's functions are read from their declarations, not their names. The message names the action. A cleanup clears it when it calls `clearTimeout(ref.current)`, `clearInterval(ref.current)` or `cancelAnimationFrame(ref.current)`, directly, through a copy of the id, or through a helper declared in the component. It is silent on:
 
 - a timer whose callback only sets the component's own state;
 - a timer whose id is kept in a variable, an object or a list, not in a `useRef`;
 - a timer started in a function outside the component;
+- a call of a package function (a router's `navigate`, a store's `dispatch`, an analytics call): a name does not say what it does. Pass it in as a prop or read it from context, and the call is checked;
 - a timer an effect starts that `react/effect-missing-cleanup` already reports: one cause, one message.
 
 ## Turn it on or off

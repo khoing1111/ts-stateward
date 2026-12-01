@@ -23,7 +23,7 @@ on adds no findings.
 order  rule                                  findings  fixable  protects
 
 unions/cases
-17     unions/non-exhaustive-switch          1        0  Every `switch` over a union handles every case: a `default` handles only the cases it allows, so a case added later is reported where it is not handled.
+17     unions/non-exhaustive-switch          1        0  A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled.
 ...
 ```
 
@@ -44,7 +44,7 @@ commit it.
 $ npx stateward next
 also on, nothing to fix: records/lookup-misses-key, ...
 on: unions/non-exhaustive-switch (1 finding, 0 fixable)
-Every `switch` over a union handles every case: a `default` handles only the cases it allows, so a case added later is reported where it is not handled.
+A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled.
 ```
 
 Run `npx stateward check`, fix the findings, then run `next` again. `next` waits while the last

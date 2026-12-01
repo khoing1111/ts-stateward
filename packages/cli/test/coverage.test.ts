@@ -23,18 +23,22 @@ const config: Config = {
   include: [],
   exclude: [],
   replacesDefaultExclude: false,
+  platform: [],
   warnings: [],
+  notes: [],
   overrides: [],
   ignores: { requireReason: true, reportUnused: "warning" },
   unknowns: "info",
   maxMemory: undefined,
   preset: "recommended",
   addons: [],
+  conventions: false,
   rules: {},
   groups: {},
   ruleOptions: {},
   rollout: false,
   facts: {},
+  factVersions: {},
   configDir: cwd,
   plugins: [
     plugin("one", { core: rule("core"), cover: rule("coverage") }),
@@ -164,6 +168,64 @@ describe("buildCoverage: rules that are silent", () => {
     ]);
     expect(formatCoveragePretty(report)).toContain(
       "two/core is on and silent: your app's root has an error boundary",
+    );
+  });
+});
+
+describe("buildCoverage: test-runner configs", () => {
+  it("names a config whose test files could not be read", () => {
+    const report = buildCoverage({
+      config,
+      cwd,
+      readText,
+      result: {
+        ...result([]),
+        notes: {
+          missingTypes: [],
+          looseNulls: [],
+          unreadTestConfigs: [path.join(cwd, "jest.config.ts")],
+          unmatchedFacts: [],
+          factsNotChecked: [],
+          factsOutOfRange: [],
+        },
+      },
+    });
+    expect(report.testConfigsNotRead).toEqual(["jest.config.ts"]);
+    expect(report.facts).toEqual([]);
+    expect(formatCoveragePretty(report).split("\n")).toContain(
+      "test files not read from `jest.config.ts`: stateward cannot read which files it names as tests, so those may be checked as code; add them to `exclude`",
+    );
+  });
+});
+
+describe("buildCoverage: facts lines", () => {
+  it("lists a facts line that names nothing, and one whose package's types cannot be read", () => {
+    const report = buildCoverage({
+      config,
+      cwd,
+      readText,
+      result: {
+        ...result([]),
+        notes: {
+          missingTypes: [],
+          looseNulls: [],
+          unreadTestConfigs: [],
+          unmatchedFacts: [
+            "`ioredis` has no function `Redis.hget`; did you mean `RedisCommander.hget`?",
+          ],
+          factsOutOfRange: [],
+          factsNotChecked: [
+            "not checked: whether `big-lib` declares `Client.get`: its types have more than 400 files",
+          ],
+        },
+      },
+    });
+    const lines = formatCoveragePretty(report).split("\n");
+    expect(lines).toContain(
+      "warning: `ioredis` has no function `Redis.hget`; did you mean `RedisCommander.hget`?",
+    );
+    expect(lines).toContain(
+      "not checked: whether `big-lib` declares `Client.get`: its types have more than 400 files",
     );
   });
 });

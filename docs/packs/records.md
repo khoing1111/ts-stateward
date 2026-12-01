@@ -16,7 +16,7 @@ Each rule's page has its options and what it does not catch. One rule or a whole
 
 ## Rules
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [ambiguous-table](../rules/records/ambiguous-table.md) | a lookup table typed `Record<string, V>` that says neither "all keys" nor "keys from outside" | A table typed `Record<string, V>` does not say whether its keys are fixed or come from outside, so a misspelt or missing key compiles and the read gives `undefined`. | Core | error | error |
 | [duplicate-key](../rules/records/duplicate-key.md) | the same key twice in a `new Map([...])` or `new Set([...])` written out in code | The same key twice in a `new Map([...])` or `new Set([...])` keeps only the last entry, so the first one has no effect. | Core | error | error |

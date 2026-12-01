@@ -38,6 +38,7 @@ describe("stateward check --timing", { timeout: 30_000 }, () => {
     const timing = timed.stdout.slice(at);
     for (const phase of [
       "building programs",
+      "type checking",
       "rules",
       "in type questions",
       "fingerprints",

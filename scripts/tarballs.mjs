@@ -7,6 +7,24 @@ import { fileURLToPath } from "node:url";
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const artifacts = path.join(root, "artifacts");
 
+/** The packages `pnpm run pack` builds and the release publishes, one tarball each. */
+export const PACKAGES = [
+  "@stateward/core",
+  "stateward",
+  "@stateward/language-server",
+  "@stateward/plugin-react-context",
+  "@stateward/plugin-ownership",
+  "@stateward/plugin-errors",
+  "@stateward/plugin-unions",
+  "@stateward/plugin-reducers",
+  "@stateward/plugin-react",
+  "@stateward/plugin-async",
+  "@stateward/plugin-records",
+  "@stateward/plugin-nestjs",
+  "@stateward/plugin-typeorm",
+  "@stateward/plugin-node",
+];
+
 /** The version of the tarball (or the `.vsix`) in a file name: `stateward-core-0.1.0-beta.2.tgz` is `0.1.0-beta.2`. */
 export function versionOf(file) {
   return /-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.(?:tgz|vsix)$/.exec(file)?.[1];

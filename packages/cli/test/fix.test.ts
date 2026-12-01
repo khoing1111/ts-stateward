@@ -91,16 +91,23 @@ describe("stateward check --fix", { timeout: 60_000 }, () => {
   it("leaves an old id whose rule moved to a pack the config does not load", async () => {
     const configPath = path.join(work, "stateward.config.mjs");
     const moved = '  rules: { "react/provider-value-changes-every-render": "off" },';
+    // The React pack, which the rule moved out of, declares the move (`Plugin.renamed`).
     writeFileSync(
       configPath,
-      readFileSync(configPath, "utf8").replace(
-        '  include: ["src/**"],',
-        `  include: ["src/**"],\n${moved}`,
-      ),
+      readFileSync(configPath, "utf8")
+        .replace(
+          'import { unions } from "@stateward/plugin-unions";',
+          'import { unions } from "@stateward/plugin-unions";\nimport { react } from "@stateward/plugin-react";',
+        )
+        .replace(
+          "plugins: [unions(), records(), asyncFlow()],",
+          "plugins: [unions(), records(), asyncFlow(), react()],",
+        )
+        .replace('  include: ["src/**"],', `  include: ["src/**"],\n${moved}`),
     );
     const checked = await run(["check"]);
     expect(checked.stderr + checked.stdout).toContain(
-      "`react/provider-value-changes-every-render` is now `react-context/provider-value-changes-every-render`, in the react-context pack, which the config does not load; add that pack, or remove the line in stateward.config.mjs:9",
+      "`react/provider-value-changes-every-render` is now `react-context/provider-value-changes-every-render`, in the react-context pack, which the config does not load; add that pack, or remove the line in stateward.config.mjs:10",
     );
     const fixed = await run(["check", "--fix"]);
     expect(fixed.stdout).not.toContain("old rule id");
@@ -302,6 +309,7 @@ const CHECKED_CONFIG = [
   "};",
   "export default {",
   '  preset: "recommended",',
+  "  conventions: true,",
   '  plugins: [unions(), records(), asyncFlow(), { name: "checked", description: "d", rules: { copies } }],',
   '  include: ["src/**"],',
   '  rules: { "checked/copies": "warning" },',

@@ -56,6 +56,24 @@
       "path": "packages/plugin-records/test"
     },
     {
+      "path": "packages/plugin-nestjs"
+    },
+    {
+      "path": "packages/plugin-nestjs/test"
+    },
+    {
+      "path": "packages/plugin-typeorm"
+    },
+    {
+      "path": "packages/plugin-typeorm/test"
+    },
+    {
+      "path": "packages/plugin-node"
+    },
+    {
+      "path": "packages/plugin-node/test"
+    },
+    {
       "path": "packages/cli"
     },
     {

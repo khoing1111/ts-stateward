@@ -11,7 +11,7 @@ import {
 import { isReactCall, unwrapped } from "./react.js";
 import { fitted, MAX_HEADLINE } from "./text.js";
 
-const EXPLAIN = `# react/index-key-on-reordered-list
+const EXPLAIN = `# react/convention/index-key-on-reordered-list
 
 With \`key={index}\` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item.
 
@@ -64,13 +64,16 @@ It reports \`key={index}\` (the second parameter of the \`.map\` callback, also 
 - a list that comes from props, a hook or a query: stateward does not see what its owner does to it;
 - a list changed in another file, by a function that returns a new list (\`setTodos(removeDone(todos))\`), or set from a variable computed earlier (\`const next = todos.filter(…); setTodos(next)\`).
 
-It guesses: it sees that the list changes order or content in this component, not whether the rows keep any state. \`react/no-array-index-key\` from \`eslint-plugin-react\` reports every index key; this rule reports only a list that changes, so it can stay on where that one is too strict. The React Compiler does not change keys, so it stays on with the compiler.
+It guesses: it sees that the list changes order or content in this component, not whether the rows keep any state. \`react/no-array-index-key\` from \`eslint-plugin-react\` reports every index key; this rule reports only a list that changes. The React Compiler does not change keys, so the rule works the same with the compiler.
 
 ## Turn it on or off
 
+It checks a team convention, not a fact about the code: that a list which changes order keys its rows by a stable id. An index key is a bug only when the rows hold state, which the rule does not check. Turn it on with every convention rule of the loaded packs, or alone:
+
 \`\`\`ts
-rules: { "react/index-key-on-reordered-list": "off" } // or "error"
-rules: { "react/index-key-on-reordered-list": ["warning", { textOnlyRows: true }] } // text rows too
+conventions: true,
+rules: { "react/convention/index-key-on-reordered-list": "warning" } // this rule alone, or "error"
+rules: { "react/convention/index-key-on-reordered-list": ["warning", { textOnlyRows: true }] } // text rows too
 \`\`\`
 `;
 
@@ -330,7 +333,7 @@ export const indexKeyOnReorderedList = defineRule({
       "With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item.",
     summary: "`key={index}` on a list that is filtered, sorted or added to at the front",
     defaultSeverity: "warning",
-    tier: "core",
+    tier: "convention",
     group: "render",
     needsTypes: { library: "React", modules: ["react"] },
     heuristic: true,

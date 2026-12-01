@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { check as checkProject, parseConfig } from "@stateward/core";
-import type { Finding, PackageFactsConfig } from "@stateward/core";
+import type { Finding, PackageFactsInput } from "@stateward/core";
 import { checkFixture, ruleCode } from "@stateward/core/testing";
 import { asyncFlow } from "../src/index.js";
 import {
@@ -200,7 +200,7 @@ describe("async/pending-state-stuck-on-failure", () => {
 
 describe("async/pending-state-stuck-on-failure: a call that cannot fail, said in facts", () => {
   /** A project that sets a flag around a package's `send`, checked with `facts`. */
-  function withFacts(facts: PackageFactsConfig): readonly Finding[] {
+  function withFacts(facts: PackageFactsInput): readonly Finding[] {
     const dir = mkdtempSync(path.join(tmpdir(), "stateward-async-pending-facts-"));
     try {
       writeFileSync(
@@ -251,5 +251,26 @@ describe("async/pending-state-stuck-on-failure: a call that cannot fail, said in
       withFacts({ "quiet-client": { send: { rejects: ["Error"] } } }).map((f) => f.message),
     ).toEqual(["`sending` stays `true` when `send(…)` fails"]);
     expect(withFacts({ "quiet-client": { send: { rejects: [] } } })).toEqual([]);
+  });
+
+  it("lists a package function no facts line states as not checked, with the line to add", () => {
+    const found = withFacts({});
+    expect(found.map((one) => [one.kind, one.message, one.hint])).toEqual([
+      [
+        "unknown",
+        "not checked: whether `sending` stays `true` when `send(…)` fails: no `facts` line says whether the package function it calls can reject",
+        'state it in the config: `facts: { "quiet-client": { "@versions": "1.0.0", send: { rejects: ["Error"] } } }` (or `neverRejects: true` when it never rejects)',
+      ],
+    ]);
+  });
+
+  it("does not apply facts stated for other versions of the package: the call is not checked", () => {
+    const found = withFacts({ "quiet-client": { "@versions": "^2.0.0", send: { rejects: [] } } });
+    expect(found.map((one) => [one.kind, one.message])).toEqual([
+      [
+        "unknown",
+        "not checked: whether `send(…)` can reject: the facts stated for `quiet-client` are for `^2.0.0`; the project has `1.0.0`",
+      ],
+    ]);
   });
 });

@@ -8,6 +8,7 @@ import {
   DEFAULT_PRESET,
   NothingToCheckError,
   OUTDATED_BASELINE,
+  PLACEHOLDER_CLASS,
   ROLLOUT_FILE,
   RolloutError,
   TsconfigError,
@@ -18,14 +19,13 @@ import {
   baselineOf,
   buildPlan,
   check,
-  cleanPackageCache,
   cleanResultsCache,
   createChecker,
   createTimingRecorder,
-  packageCacheStats,
   describeNotChecked,
   describeTurnOn,
   explain,
+  factValueText,
   proveGuarantees,
   findConfigFile,
   findConfigUpward,
@@ -40,6 +40,8 @@ import {
   readRollout,
   renamedIdsIn,
   renamedRule,
+  removedOf,
+  renamesOf,
   resultsCacheLimit,
   resultsCacheStats,
   ruleIds,
@@ -62,11 +64,24 @@ import type {
   ResultCache,
   RuleSelection,
   CheckResult,
+  Renames,
 } from "@stateward/core/internal";
 import { parseArgs } from "./args.js";
-import { commandHelp, overviewHelp, usageAfterError } from "./help.js";
+import {
+  commandHelp,
+  isHelpTopic,
+  overviewHelp,
+  packCommandHelp,
+  usageAfterError,
+} from "./help.js";
+import type { PackCommand, PackCommands } from "./help.js";
 import type { Command } from "./args.js";
 import { buildCoverage, formatCoverageJson, formatCoveragePretty } from "./coverage.js";
+import {
+  buildFactsCoverage,
+  formatFactsCoverageJson,
+  formatFactsCoveragePretty,
+} from "./facts-coverage.js";
 import {
   buildDeps,
   formatCacheClean,
@@ -82,6 +97,7 @@ import {
   plural,
   positionAt,
   quietUnknownsLine,
+  unstatedLine,
   summaryLine,
 } from "./format.js";
 import {
@@ -133,6 +149,7 @@ import {
   usesReactRouter,
 } from "./init.js";
 import { acceptDefaults, askInit, openTerminal } from "./init-prompt.js";
+import { askFactLines, neededLines, writeFactLines } from "./fact-needs.js";
 import type { InitChoices, Terminal } from "./init-prompt.js";
 
 export type ExitCode = 0 | 1 | 2;
@@ -179,10 +196,19 @@ function readTextOrUndefined(file: string): string | undefined {
 
 /**
  * `unknown rule "<id>"`, with the rule ids that end in what was typed ("table-type-too-loose" finds
- * "records/table-type-too-loose"), then every known id.
+ * "records/table-type-too-loose"), then every known id. A rule a release renamed or removed says
+ * so instead.
  */
-export function unknownRuleMessage(ruleId: string, known: readonly string[]): string {
-  const renamed = renamedRule(ruleId);
+export function unknownRuleMessage(
+  ruleId: string,
+  known: readonly string[],
+  renames: Renames,
+  removed: ReadonlySet<string> = new Set(),
+): string {
+  if (removed.has(ruleId) && !known.includes(ruleId)) {
+    return `\`${ruleId}\` was removed from stateward; it has no page and nothing to run`;
+  }
+  const renamed = renamedRule(renames, ruleId);
   if (renamed !== undefined && known.includes(renamed)) {
     return `\`${ruleId}\` is now \`${renamed}\`; use the new id`;
   }
@@ -199,7 +225,14 @@ function selectRule(config: Config, ruleId: string | undefined): ParseResult<Rul
   if (!ruleIds(config.plugins).includes(ruleId)) {
     return {
       ok: false,
-      errors: [unknownRuleMessage(ruleId, [...ruleIds(config.plugins)].sort())],
+      errors: [
+        unknownRuleMessage(
+          ruleId,
+          [...ruleIds(config.plugins)].sort(),
+          renamesOf(config.plugins),
+          removedOf(config.plugins),
+        ),
+      ],
     };
   }
   for (const plugin of config.plugins) {
@@ -484,7 +517,7 @@ function renameConfigIds(
   const known = new Set(ruleIds(config.plugins));
   // An id whose rule moved to a pack the config does not load stays: the notice says to add the
   // pack or remove the line, and renaming it would make the config fail to load.
-  const places = renamedIdsIn(before).filter(
+  const places = renamedIdsIn(renamesOf(config.plugins), before).filter(
     (place) => !known.has(place.before) && known.has(place.now),
   );
   if (places.length === 0) return;
@@ -509,12 +542,65 @@ function renameConfigIds(
   );
 }
 
+/** Whether `check --fix` wrote `facts` lines: the first check's findings are then stale. */
+type ConfigEdit = "written" | "unchanged";
+
 /**
  * `check --fix`: applies the fixes rules mark safe (fix.ts), then checks once more and says what
  * is left. With `--dry-run` it prints the diff and writes nothing. Findings the baseline accepts
  * and the ones an ignore comment covers are not in `first.result`, so they are never fixed.
  */
-function runFix(
+/**
+ * `check --fix` on a terminal: lists the `facts` lines the places not checked need, both choices
+ * of each, and writes the ones the developer picks into the config. Never chosen for them: with no
+ * terminal, or with `--dry-run`, it only says how many calls need one and how to choose.
+ */
+async function offerFactLines(
+  config: Config & { configFile: string },
+  dryRun: boolean,
+  findings: readonly Finding[],
+  cwd: string,
+  env: CliEnv,
+): Promise<ConfigEdit> {
+  const lines = neededLines(findings);
+  if (lines.length === 0) return "unchanged";
+  const name = displayPath(cwd, config.configFile);
+  if (env.terminal === undefined || dryRun) {
+    env.stdout(
+      `${plural(lines.length, "package call")} not checked for want of a \`facts\` line; run \`stateward check --fix\` in a terminal to choose the lines to write, or \`stateward coverage --facts\` to list them\n`,
+    );
+    return "unchanged";
+  }
+  const before = readTextOrUndefined(config.configFile);
+  if (before === undefined) return "unchanged";
+  const session = openTerminal(env.terminal);
+  let picks: Awaited<ReturnType<typeof askFactLines>>;
+  try {
+    picks = await askFactLines(session.ask, lines);
+  } finally {
+    session.close();
+  }
+  if (picks.length === 0) return "unchanged";
+  const { text, written, skipped } = writeFactLines(config.configFile, before, picks);
+  if (written.length > 0) writeFileSync(config.configFile, text);
+  for (const pick of skipped) {
+    env.stdout(
+      `not written: ${name} does not state \`facts\` as plain objects; add the line by hand: \`${JSON.stringify(pick.need.module)}: { ${JSON.stringify(pick.need.name)}: ${factValueText(pick.need, pick.choice)} }\`\n`,
+    );
+  }
+  if (written.length === 0) return "unchanged";
+  env.stdout(
+    `Wrote ${plural(written.length, "facts line")} in ${name}; run \`stateward check\` to see what ${written.length === 1 ? "it decides" : "they decide"}.\n`,
+  );
+  if (written.some((pick) => pick.choice === "classes")) {
+    env.stdout(
+      `replace \`${PLACEHOLDER_CLASS}\` in ${name} with the class each call throws; the config warns until it is replaced\n`,
+    );
+  }
+  return "written";
+}
+
+async function runFix(
   command: Extract<Command, { kind: "check" }>,
   config: Config & { configFile: string },
   rules: RuleSelection,
@@ -522,7 +608,7 @@ function runFix(
   first: Analysis,
   cwd: string,
   env: CliEnv,
-): ExitCode {
+): Promise<ExitCode> {
   const failures = first.result.findings.filter((finding) => finding.kind === "failure");
   if (failures.length > 0) {
     // The findings are incomplete: fixing from them could miss what a failed rule would change.
@@ -532,6 +618,9 @@ function runFix(
     return 2;
   }
   renameConfigIds(config, command.dryRun, cwd, env);
+  // The first check ran without the `facts` lines written here: its "No problems." may no longer
+  // hold, so it is not said (the line written says to run `check`).
+  const wroteFacts = await offerFactLines(config, command.dryRun, first.result.findings, cwd, env);
   // Only fixes that compile are applied.
   const findings = first.result.findings.map(
     (finding) => first.reviews?.get(finding)?.finding ?? finding,
@@ -565,9 +654,8 @@ function runFix(
   const fixed = plural(plan.applied.length, "problem");
   env.stdout(skippedLines(stale));
   if (plan.applied.length === 0) {
-    env.stdout(
-      total === 0 ? "No problems.\n" : `Nothing to fix without review; ${leftLine(total, 0)}.\n`,
-    );
+    if (total > 0) env.stdout(`Nothing to fix without review; ${leftLine(total, 0)}.\n`);
+    else if (wroteFacts === "unchanged") env.stdout("No problems.\n");
     return exitCodeOf(first.result, command, env);
   }
   if (command.dryRun) {
@@ -630,7 +718,7 @@ async function runCheck(
   if (!rules.ok) return fail(env, rules.errors);
   const analysis = analyse(command, loaded.value, rules.value, changed, cwd, env);
   if (command.fix) {
-    return runFix(command, loaded.value, rules.value, changed, analysis, cwd, env);
+    return await runFix(command, loaded.value, rules.value, changed, analysis, cwd, env);
   }
   const { result, view, accepted, summaryScope, testFiles, testFilesByPattern, reviews, timing } =
     analysis;
@@ -729,10 +817,11 @@ function excludeNotice(byPattern: Readonly<Record<string, number>>): string {
   return `your \`exclude\` replaces the default list, so ${what} ${entries.length === 1 && entries[0]?.[1] === 1 ? "is" : "are"} checked now; add \`...defaults.exclude\` to skip them\n`;
 }
 
-/** The line standing for the places not checked that are not annotated, with its newline. */
+/** The lines standing for the places not checked that are not annotated and the places judged without unstated package calls, each with its newline. */
 function quietLine(result: CheckResult, verbose: boolean): string {
-  const line = quietUnknownsLine(result.findings, verbose);
-  return line === undefined ? "" : `${line}\n`;
+  return [quietUnknownsLine(result.findings, verbose), unstatedLine(result.unstated)]
+    .flatMap((line) => (line === undefined ? [] : [`${line}\n`]))
+    .join("");
 }
 
 /** `check --verbose`: the config used and the projects checked, before the findings. */
@@ -867,6 +956,15 @@ async function runCoverage(
   results.save();
   // Findings the baseline accepts are not problems to look at; they are counted on their own.
   const view = layBaseline(loaded.value, readBaseline(loaded.value), raw, { kind: "configured" });
+  if (command.facts) {
+    const facts = buildFactsCoverage(view.fresh.findings, raw.unstated);
+    env.stdout(
+      command.format === "json"
+        ? `${formatFactsCoverageJson(facts)}\n`
+        : formatFactsCoveragePretty(facts),
+    );
+    return view.fresh.findings.some((finding) => finding.kind === "failure") ? 2 : 0;
+  }
   const report = buildCoverage({
     config: loaded.value,
     result: view.fresh,
@@ -1111,15 +1209,17 @@ async function runExplain(given: string, place: Place, env: CliEnv): Promise<Exi
   const loaded = await loadPlaced(place);
   if (!loaded.ok) return fail(env, loaded.errors);
   showWarnings(env, loaded.value.warnings);
+  showNotes(env, loaded.value.notes);
   const known = ruleIds(loaded.value.plugins);
-  const renamed = known.includes(given) ? undefined : renamedRule(given);
+  const renames = renamesOf(loaded.value.plugins);
+  const renamed = known.includes(given) ? undefined : renamedRule(renames, given);
   if (renamed !== undefined && known.includes(renamed)) {
     showWarnings(env, [`\`${given}\` is now \`${renamed}\`; use the new id`]);
   }
   const ruleId = renamed !== undefined && known.includes(renamed) ? renamed : given;
   const text = await explain(loaded.value, ruleId);
   if (text === undefined) {
-    return fail(env, [unknownRuleMessage(given, known)]);
+    return fail(env, [unknownRuleMessage(given, known, renames, removedOf(loaded.value.plugins))]);
   }
   env.stdout(`${text.trimEnd()}\n`);
   return 0;
@@ -1266,6 +1366,13 @@ async function runDeps(
   const result = checker.check();
   results.save();
   const rows = buildDeps(checker.libraryFacts());
+  for (const warning of [
+    ...(result.notes?.unmatchedFacts ?? []),
+    ...(result.notes?.factsOutOfRange ?? []),
+  ]) {
+    env.stderr(`stateward: warning: ${warning}\n`);
+  }
+  for (const line of result.notes?.factsNotChecked ?? []) env.stderr(`stateward: ${line}\n`);
   env.stdout(command.format === "json" ? `${formatDepsJson(rows)}\n` : formatDepsPretty(rows));
   const failures = result.findings.filter((finding) => finding.kind === "failure");
   if (failures.length === 0) return 0;
@@ -1338,11 +1445,96 @@ async function runGuarantees(
   return guaranteesExitCode(proofs);
 }
 
-/** `stateward cache stats` and `stateward cache clean`: the global package cache only. */
+/** The commands the config's packs add (`Plugin.reports`), in plugin order; built-ins come first. */
+function packCommandsOf(config: Config): readonly PackCommand[] {
+  return config.plugins.flatMap((plugin) =>
+    Object.entries(plugin.reports ?? {})
+      .filter(([name]) => !isHelpTopic(name))
+      .map(([name, report]) => ({ name, pack: plugin.name, help: report.help })),
+  );
+}
+
+/** The commands the packs of the config at `here` (or above it) add, for `--help`. */
+async function packCommandsAt(here: string): Promise<PackCommands> {
+  const place = locate(here, undefined);
+  if (place.configFile === undefined) return { kind: "no-config" };
+  const loaded = await loadConfigFile(place.configFile);
+  return loaded.ok
+    ? { kind: "listed", commands: packCommandsOf(loaded.value) }
+    : { kind: "config-error" };
+}
+
+function unknownCommand(env: CliEnv, name: string): ExitCode {
+  env.stderr(`stateward: unknown command "${name}"\n${usageAfterError(name)}\n`);
+  return 2;
+}
+
+/** `stateward <name> --help` for a name no built-in command has: a pack's command, or unknown. */
+async function runPackCommandHelp(name: string, here: string, env: CliEnv): Promise<ExitCode> {
+  const packs = await packCommandsAt(here);
+  const command =
+    packs.kind === "listed" ? packs.commands.find((one) => one.name === name) : undefined;
+  if (command === undefined) return unknownCommand(env, name);
+  env.stdout(packCommandHelp(command));
+  return 0;
+}
+
 /**
- * `cache stats|clean`: the package cache shared by every project on the machine, and the results
- * cache of the project at `here` (the nearest config's folder), when it has one.
+ * A command a pack adds (`Plugin.reports`), such as `stateward routes`: every rule runs, as for
+ * `guarantees`, so the report reads what the pack's rules read even where the config turns one
+ * off. A name no pack of the config adds is an unknown command.
  */
+async function runPackCommand(
+  command: Extract<Command, { kind: "report" }>,
+  place: Place,
+  env: CliEnv,
+): Promise<ExitCode> {
+  if (place.configFile === undefined) return unknownCommand(env, command.name);
+  const loaded = await loadForAnalysis(place, env);
+  if (!loaded.ok) return fail(env, loaded.errors);
+  const config = loaded.value;
+  const owners = packCommandsOf(config).filter((one) => one.name === command.name);
+  const [owner, other] = owners;
+  if (owner === undefined) return unknownCommand(env, command.name);
+  if (other !== undefined) {
+    return fail(env, [
+      `the ${owner.pack} and ${other.pack} packs both add a command "${command.name}"; remove one of them from the config to run it`,
+    ]);
+  }
+  const results = sharedCache(command, place.project, config, env);
+  const checker = createChecker({
+    config,
+    cwd: place.project,
+    rules: { kind: "all" },
+    cache: results.cache ?? false,
+    uncapped: true,
+  });
+  const result = checker.check();
+  results.save();
+  const texts = new Map<string, string>();
+  const output = checker.report(owner.pack, command.name, (location) => {
+    const text =
+      texts.get(location.file) ??
+      checker.analysedText(location.file) ??
+      readTextOrUndefined(location.file) ??
+      "";
+    texts.set(location.file, text);
+    return {
+      file: displayPath(place.here, location.file),
+      line: positionAt(text, location.start).line,
+    };
+  });
+  if (output === undefined) return unknownCommand(env, command.name);
+  env.stdout(command.format === "json" ? `${JSON.stringify(output.rows, null, 2)}\n` : output.text);
+  const failures = result.findings.filter((finding) => finding.kind === "failure");
+  if (failures.length === 0) return 0;
+  return fail(
+    env,
+    failures.map((finding) => finding.message),
+  );
+}
+
+/** `cache stats|clean`: the results cache of the project at `here` (the nearest config's folder). */
 function runCache(
   command: Extract<Command, { kind: "cache" }>,
   here: string,
@@ -1353,20 +1545,13 @@ function runCache(
   const limit = resultsCacheLimit(env.environment ?? {});
   if (command.action === "stats") {
     env.stdout(
-      formatCacheStats(
-        packageCacheStats(),
-        resultsDir === undefined ? undefined : resultsCacheStats(resultsDir, limit),
-      ),
+      formatCacheStats(resultsDir === undefined ? undefined : resultsCacheStats(resultsDir, limit)),
     );
     return 0;
   }
-  const results = resultsDir === undefined ? undefined : cleanResultsCache(resultsDir, limit);
-  const cleaned = cleanPackageCache();
-  if (cleaned.kind === "refused") {
-    if (results !== undefined) env.stdout(formatCacheClean(undefined, results));
-    return fail(env, [`cache clean removed nothing from ${cleaned.dir}: ${cleaned.reason}`]);
-  }
-  env.stdout(formatCacheClean(cleaned.stats, results));
+  env.stdout(
+    formatCacheClean(resultsDir === undefined ? undefined : cleanResultsCache(resultsDir, limit)),
+  );
   return 0;
 }
 
@@ -1423,8 +1608,17 @@ async function loadForAnalysis(place: Place, env: CliEnv): ReturnType<typeof loa
     if (exitCode !== undefined) throw new RanElsewhere(exitCode);
   }
   // Said once, by the process that runs the command.
-  if (loaded.ok) showWarnings(env, loaded.value.warnings);
+  if (loaded.ok) {
+    showWarnings(env, loaded.value.warnings);
+    showNotes(env, loaded.value.notes);
+  }
   return loaded;
+}
+
+/** What the config does that may not be expected (`Config.notes`), on stderr. */
+function showNotes(env: CliEnv, notes: readonly string[]): void {
+  if (notes.length === 0) return;
+  env.stderr(`${notes.map((note) => `stateward: info: ${note}`).join("\n")}\n`);
 }
 
 /** What the config should change though it still works (`Config.warnings`), on stderr. */
@@ -1468,8 +1662,16 @@ async function run(command: Command, env: CliEnv): Promise<ExitCode> {
     case "cache":
       return runCache(command, cwd, env);
     case "help":
-      env.stdout(command.topic === undefined ? overviewHelp() : commandHelp(command.topic));
+      env.stdout(
+        command.topic === undefined
+          ? overviewHelp(await packCommandsAt(cwd))
+          : commandHelp(command.topic),
+      );
       return 0;
+    case "report":
+      return runPackCommand(command, locate(cwd, command.config), env);
+    case "report-help":
+      return runPackCommandHelp(command.name, cwd, env);
     case "version":
       env.stdout(`${env.version ?? "unknown"}\n`);
       return 0;

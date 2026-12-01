@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { store } from "./store.js";
 
 /** The interval is started by a button; the unmount effect clears only a timeout. */
 export function Ticker() {
@@ -9,7 +8,7 @@ export function Ticker() {
   const start = () => {
     ticker.current = window.setInterval(() => {
       setTicks((current) => current + 1);
-      store.dispatch({ type: "tick" });
+      localStorage.setItem("ticks", String(Date.now()));
     }, 1000);
   };
   return <button onClick={start}>{ticks}</button>;

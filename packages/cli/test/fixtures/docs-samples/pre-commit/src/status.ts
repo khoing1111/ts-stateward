@@ -1,12 +1,12 @@
 type Status = "idle" | "loading" | "failed";
 
-export function label(status: Status): string {
+export function show(status: Status, render: (text: string) => void): void {
   switch (status) {
     case "idle":
-      return "Idle";
+      render("Idle");
+      break;
     case "loading":
-      return "Loading";
-    default:
-      return "Busy";
+      render("Loading");
+      break;
   }
 }

@@ -257,6 +257,37 @@ describe("formatJson", () => {
     expect(JSON.parse(formatJson(result([unknown], 14, hidden)))).toEqual({
       findings: [unknown],
       hidden,
+      unstated: 0,
+      stats: { files: 14, durationMs: 1234 },
+    });
+  });
+});
+
+describe("the places judged without unstated package calls (R132)", () => {
+  const place = (ruleId: string): NonNullable<CheckResult["unstated"]>[number] => ({
+    ruleId,
+    location: { file, start: 0, end: 5 },
+    needs: [{ module: "kit", name: "load", states: ["throws"] }],
+  });
+  const unstated = [
+    place("nestjs/error-becomes-500"),
+    place("nestjs/error-becomes-500"),
+    place("demo/rule"),
+  ];
+
+  it("are one line of the run, by rule, never a finding", () => {
+    const out = formatPretty({ ...result([]), unstated }, options);
+    expect(out).toContain(
+      "3 places call package functions whose errors are not stated (nestjs/error-becomes-500 2, demo/rule 1); `stateward coverage --facts` lists them\n",
+    );
+    expect(out).toContain("No problems in 14 files");
+  });
+
+  it("are counted in the JSON", () => {
+    expect(JSON.parse(formatJson({ ...result([]), unstated }))).toEqual({
+      findings: [],
+      hidden: [],
+      unstated: 3,
       stats: { files: 14, durationMs: 1234 },
     });
   });
@@ -280,17 +311,31 @@ describe("formatPretty: what the run could not check as a whole", () => {
             },
           ],
           looseNulls: [path.join(cwd, "tsconfig.json")],
+          unreadTestConfigs: [],
+          unmatchedFacts: [
+            "`ioredis` has no function `Redis.hget`; did you mean `RedisCommander.hget`?",
+          ],
+          factsOutOfRange: [],
+          factsNotChecked: [
+            "not checked: whether `big-lib` declares `Client.get`: its types have more than 400 files",
+          ],
         },
       },
       options,
     );
     const lines = out.split("\n");
     expect(lines).toContain(
+      "warning: `ioredis` has no function `Redis.hget`; did you mean `RedisCommander.hget`?",
+    );
+    expect(lines).toContain(
       "not checked: 3 rules of the errors and react packs: React's types are not installed (install the app's dependencies)",
     );
     expect(lines).toContain(
       "`strictNullChecks` is off in `tsconfig.json`, so TypeScript does not check `null` and `undefined` and some fixes prove less: set `strict: true` or `strictNullChecks: true` in tsconfig.json",
     );
-    expect(out.match(/not checked: /g)).toHaveLength(1);
+    expect(lines).toContain(
+      "not checked: whether `big-lib` declares `Client.get`: its types have more than 400 files",
+    );
+    expect(out.match(/not checked: /g)).toHaveLength(2);
   });
 });

@@ -1,7 +1,9 @@
 import path from "node:path";
+import semver from "semver";
 import type {
   Config,
   LibraryTypes,
+  OffByDefault,
   RuleProves,
   ConfigOverride,
   EditorContributions,
@@ -11,6 +13,7 @@ import type {
   FunctionFacts,
   ReleaseFact,
   PackageFactsConfig,
+  VerifiedFacts,
   OptionSpec,
   OptionSpecs,
   Options,
@@ -20,6 +23,8 @@ import type {
   Preset,
   ProjectRule,
   LazyRule,
+  PluginAnalysis,
+  PluginReport,
   PluginRule,
   RuleInfo,
   RuleMeta,
@@ -29,15 +34,28 @@ import type {
   Severity,
   UserConfig,
 } from "./types.js";
-import { movedNotice, renameNotice, renamedRule } from "./renamed.js";
+import { ANALYSIS_NAME, readTarget, readsProblem, unpublishedRead } from "./analyses.js";
+import { PLACEHOLDER_CLASS, WILDCARD, factGrainOf } from "./package-facts.js";
+import {
+  movedNotice,
+  removedNotice,
+  removedOf,
+  renameNotice,
+  renamedRule,
+  renamesOf,
+} from "./renamed.js";
+import type { Renames } from "./renamed.js";
 import { addonNames, groupIds, ruleIds } from "./severity.js";
 import { PRESETS, RULE_TIERS, orList } from "./vocabulary.js";
 import { defaultOptions, optionProblem, parseRuleOptions } from "./options.js";
+import { offByDefaultNotice } from "./off-by-default.js";
 
 const DEFAULT_TSCONFIG = "tsconfig.json";
 /**
  * What stateward checks when the config does not say: import it to add to the lists instead of
- * replacing them, for example `exclude: [...defaults.exclude, "src/generated/**"]`.
+ * replacing them, for example `exclude: [...defaults.exclude, "src/generated/**"]`. The packs the
+ * config loads add the test patterns of their library to `exclude` (`Plugin.defaultExclude`),
+ * unless the config's own list leaves out one of these.
  */
 export const defaults: {
   readonly include: readonly string[];
@@ -47,7 +65,12 @@ export const defaults: {
   exclude: Object.freeze([
     "**/*.test.*",
     "**/*.spec.*",
+    // End-to-end and integration tests (Playwright, Cypress, Jest, NestJS): `*.e2e-spec.ts`, an
+    // `e2e/` folder, Twenty's `*.integration-spec.ts`.
+    "**/*.e2e-spec.*",
+    "**/*.integration-spec.*",
     "**/__tests__/**",
+    "**/e2e/**",
     "**/__scenarios__/**",
     "**/__fixtures__/**",
     "**/__mocks__/**",
@@ -57,13 +80,18 @@ export const defaults: {
     "**/node_modules/**",
   ]),
 });
+/** The start of the key of a rule whose tier is `convention`: its id is `<pack>/convention/<rule>`. */
+const CONVENTION_PREFIX = "convention/";
+
 const CONFIG_KEYS: readonly string[] = [
   "tsconfig",
   "include",
   "exclude",
+  "platform",
   "plugins",
   "preset",
   "addons",
+  "conventions",
   "rules",
   "groups",
   "rollout",
@@ -141,6 +169,79 @@ const isGuarantees = (value: unknown): value is GuaranteesFn => typeof value ===
 const isCodeActions = (value: unknown): value is CodeActionsFn => typeof value === "function";
 const isTokens = (value: unknown): value is TokensFn => typeof value === "function";
 const isLibraryFacts = (value: unknown): value is LibraryFactsFn => typeof value === "function";
+const isReportRun = (value: unknown): value is PluginReport["run"] => typeof value === "function";
+
+const isAnalysisSummarize = (value: unknown): value is PluginAnalysis["summarize"] =>
+  typeof value === "function";
+const isAnalysisSolve = (value: unknown): value is PluginAnalysis["solve"] =>
+  typeof value === "function";
+
+/** A plugin's analyses (`Plugin.analyses`); null when one is malformed (the error says which). */
+function parseAnalyses(
+  value: unknown,
+  where: string,
+  errors: string[],
+): Readonly<Record<string, PluginAnalysis>> | null {
+  if (!isRecord(value)) {
+    errors.push(`${where}: analyses must be an object of analysis names to { summarize, solve }`);
+    return null;
+  }
+  const analyses: Record<string, PluginAnalysis> = {};
+  for (const [name, analysis] of Object.entries(value)) {
+    if (!ANALYSIS_NAME.test(name)) {
+      errors.push(`${where}: analysis "${name}" must be named in kebab-case, like "throws"`);
+      return null;
+    }
+    if (!isRecord(analysis)) {
+      errors.push(`${where}: analysis "${name}" must be an object with summarize and solve`);
+      return null;
+    }
+    const { summarize, solve } = analysis;
+    if (!isAnalysisSummarize(summarize) || !isAnalysisSolve(solve)) {
+      errors.push(`${where}: analysis "${name}": summarize and solve must be functions`);
+      return null;
+    }
+    analyses[name] = { summarize, solve };
+  }
+  return analyses;
+}
+
+/** A report's name is a command name: kebab-case, so `stateward <name>` can run it. */
+const REPORT_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+
+/** A plugin's reports (`Plugin.reports`); null when one is malformed (the error says which). */
+function parseReports(
+  value: unknown,
+  where: string,
+  errors: string[],
+): Readonly<Record<string, PluginReport>> | null {
+  if (!isRecord(value)) {
+    errors.push(`${where}: reports must be an object of report names to { help, run }`);
+    return null;
+  }
+  const reports: Record<string, PluginReport> = {};
+  for (const [name, report] of Object.entries(value)) {
+    if (!REPORT_NAME.test(name)) {
+      errors.push(`${where}: report "${name}" must be named in kebab-case, like "routes"`);
+      return null;
+    }
+    if (!isRecord(report)) {
+      errors.push(`${where}: report "${name}" must be an object with help and run`);
+      return null;
+    }
+    const { help, run } = report;
+    if (typeof help !== "string" || help === "") {
+      errors.push(`${where}: report "${name}": help must be a non-empty string`);
+      return null;
+    }
+    if (!isReportRun(run)) {
+      errors.push(`${where}: report "${name}": run must be a function`);
+      return null;
+    }
+    reports[name] = { help, run };
+  }
+  return reports;
+}
 
 const OPTION_KINDS = "boolean, number, string, strings, record or severities";
 
@@ -174,7 +275,17 @@ function parseOptionSpec(value: unknown, where: string, errors: string[]): Optio
   let spec: OptionSpec | undefined;
   switch (kind) {
     case "boolean":
-      spec = { kind, description, default: value.default === true };
+      if (value.convention !== undefined && (value.convention !== true || value.default === true)) {
+        errors.push(`${where}.convention must be true, on an option whose default is false`);
+        return undefined;
+      }
+      spec = {
+        kind,
+        description,
+        default: value.default === true,
+        ...(value.convention === true ? { convention: true as const } : {}),
+        ...(value.internal === true ? { internal: true as const } : {}),
+      };
       break;
     case "number":
       if (
@@ -385,7 +496,7 @@ function parseInfoFields(value: unknown, where: string, errors: string[]): RuleI
     return undefined;
   }
   const { description, summary, defaultSeverity, tier, group, addon, heuristic, widenedBy } = value;
-  const { needsJsDoc, listUnknowns, yieldsTo } = value;
+  const { needsJsDoc, listUnknowns, yieldsTo, whenStated } = value;
   if (typeof description !== "string") {
     errors.push(`${where}.meta.description must be a string`);
     return undefined;
@@ -410,6 +521,10 @@ function parseInfoFields(value: unknown, where: string, errors: string[]): RuleI
     errors.push(`${where}.meta.needsJsDoc must be true when present`);
     return undefined;
   }
+  if (whenStated !== undefined && (whenStated !== true || tier !== "convention")) {
+    errors.push(`${where}.meta.whenStated must be true, and only on a rule of tier "convention"`);
+    return undefined;
+  }
   if (listUnknowns !== undefined && listUnknowns !== true) {
     errors.push(`${where}.meta.listUnknowns must be true when present`);
     return undefined;
@@ -422,7 +537,8 @@ function parseInfoFields(value: unknown, where: string, errors: string[]): RuleI
   const base = summary === undefined ? described : { ...described, summary };
   const guessed = heuristic === true ? { ...base, heuristic: true as const } : base;
   const reading = needsJsDoc === true ? { ...guessed, needsJsDoc: true as const } : guessed;
-  const listing = listUnknowns === true ? { ...reading, listUnknowns: true as const } : reading;
+  const stated = whenStated === true ? { ...reading, whenStated: true as const } : reading;
+  const listing = listUnknowns === true ? { ...stated, listUnknowns: true as const } : stated;
   if (yieldsTo !== undefined && !isStringArray(yieldsTo)) {
     errors.push(`${where}.meta.yieldsTo must be a list of rule keys of the same pack`);
     return undefined;
@@ -448,7 +564,26 @@ function parseInfoFields(value: unknown, where: string, errors: string[]): RuleI
     errors.push(`${where}.meta.addon must name the add-on in kebab-case when tier is "addon"`);
     return undefined;
   }
-  return { ...flagged, addon };
+  if (value.offByDefault === undefined) return { ...flagged, addon };
+  const offByDefault = parseOffByDefault(value.offByDefault);
+  if (offByDefault === undefined) {
+    errors.push(
+      `${where}.meta.offByDefault must be { since: "<release>", right: <count>, checked: <count> }, with right at most checked`,
+    );
+    return undefined;
+  }
+  return { ...flagged, addon, offByDefault };
+}
+
+/** `{ since, right, checked }`: counts that are whole numbers, `right` at most `checked`. */
+function parseOffByDefault(value: unknown): OffByDefault | undefined {
+  if (!isRecord(value)) return undefined;
+  const { since, right, checked } = value;
+  if (typeof since !== "string" || typeof right !== "number" || typeof checked !== "number") {
+    return undefined;
+  }
+  const counts = Number.isInteger(right) && Number.isInteger(checked) && right >= 0;
+  return counts && checked > 0 && right <= checked ? { since, right, checked } : undefined;
 }
 
 const isLoad = (value: unknown): value is LazyRule["load"] => typeof value === "function";
@@ -462,14 +597,20 @@ function parseRule(value: unknown, where: string, errors: string[]): PluginRule 
   if (value.kind === "lazy") return parseLazyRule(value, where, errors);
   const meta = parseMeta(value.meta, where, errors);
   if (meta === undefined) return undefined;
-  const { kind, check, summarize, silentReason } = value;
+  const { kind, check, summarize, silentReason, reads } = value;
   if (kind === "file" && isFileCheck(check)) {
     return { kind, meta, check };
   }
   if (kind === "project" && isProjectCheck(check) && isSummarize(summarize)) {
+    const problem = readsProblem(reads);
+    if (problem !== undefined) {
+      errors.push(`${where}: ${problem}`);
+      return undefined;
+    }
+    const read = isStringArray(reads) ? { reads: [...reads] } : {};
     return isSilentReason(silentReason)
-      ? { kind, meta, check, summarize, silentReason }
-      : { kind, meta, check, summarize };
+      ? { kind, meta, check, summarize, silentReason, ...read }
+      : { kind, meta, check, summarize, ...read };
   }
   errors.push(
     `${where} must be a "file" rule with check(), a "project" rule with summarize() and check(), or a "lazy" rule with load()`,
@@ -562,7 +703,19 @@ function parsePlugin(value: unknown, index: number, errors: string[]): Plugin | 
     errors.push(`plugins[${String(index)}] must be an object`);
     return undefined;
   }
-  const { name, description, rules, editor, facts } = value;
+  const {
+    name,
+    description,
+    rules,
+    editor,
+    facts,
+    factsVerified,
+    reports,
+    analyses,
+    defaultExclude,
+    renamed,
+    removed,
+  } = value;
   if (typeof name !== "string" || name === "" || name.includes("/")) {
     errors.push(`plugins[${String(index)}].name must be a non-empty string without "/"`);
     return undefined;
@@ -581,20 +734,125 @@ function parsePlugin(value: unknown, index: number, errors: string[]): Plugin | 
   for (const [key, rule] of Object.entries(rules)) {
     const parsed = parseRule(rule, `${where}: rule "${key}"`, errors);
     if (parsed === undefined) valid = false;
-    else parsedRules[key] = parsed;
+    else if ((parsed.meta.tier === "convention") !== key.startsWith(CONVENTION_PREFIX)) {
+      // The id says what the tier says: a rule of a team convention is `<pack>/convention/<rule>`.
+      errors.push(
+        parsed.meta.tier === "convention"
+          ? `${where}: rule "${key}" has tier "convention", so its key must start with "${CONVENTION_PREFIX}"`
+          : `${where}: rule "${key}" starts with "${CONVENTION_PREFIX}", so its tier must be "convention"`,
+      );
+      valid = false;
+    } else parsedRules[key] = parsed;
   }
   if (!valid) return undefined;
   const shipped = shippedFacts(facts, where, errors);
   if (shipped === null) return undefined;
+  const verified =
+    factsVerified === undefined ? undefined : parseFactsVerified(factsVerified, where, errors);
+  if (verified === null) return undefined;
+  const parsedReports = reports === undefined ? undefined : parseReports(reports, where, errors);
+  if (parsedReports === null) return undefined;
+  const parsedAnalyses =
+    analyses === undefined ? undefined : parseAnalyses(analyses, where, errors);
+  if (parsedAnalyses === null) return undefined;
+  if (defaultExclude !== undefined && !isStringArray(defaultExclude)) {
+    errors.push(`${where}: defaultExclude must be an array of globs`);
+    return undefined;
+  }
+  const parsedRenamed = renamed === undefined ? undefined : parseRenamed(renamed, where, errors);
+  if (parsedRenamed === null) return undefined;
+  if (removed !== undefined && !(isStringArray(removed) && removed.every(isRuleId))) {
+    errors.push(`${where}: removed must be a list of rule ids ("<plugin>/<rule>")`);
+    return undefined;
+  }
   const parsed: Plugin = {
     name,
     description,
     rules: parsedRules,
     ...(shipped === undefined ? {} : { facts: shipped }),
+    ...(verified === undefined ? {} : { factsVerified: verified }),
+    ...(parsedReports === undefined ? {} : { reports: parsedReports }),
+    ...(parsedAnalyses === undefined ? {} : { analyses: parsedAnalyses }),
+    ...(defaultExclude === undefined ? {} : { defaultExclude }),
+    ...(parsedRenamed === undefined ? {} : { renamed: parsedRenamed }),
+    ...(removed === undefined ? {} : { removed }),
   };
   if (editor === undefined) return parsed;
   const parsedEditor = parseEditor(editor, where, errors);
   return parsedEditor === undefined ? undefined : { ...parsed, editor: parsedEditor };
+}
+
+/**
+ * A plugin's renamed rule ids (`Plugin.renamed`): each old rule id to the id the rule has now,
+ * both `"<plugin>/<rule>"`; null when one is malformed.
+ */
+function parseRenamed(
+  value: unknown,
+  where: string,
+  errors: string[],
+): Readonly<Record<string, string>> | null {
+  if (!isRecord(value)) {
+    errors.push(`${where}: renamed must be an object of old rule ids to new rule ids`);
+    return null;
+  }
+  const parsed: Record<string, string> = {};
+  for (const [before, now] of Object.entries(value)) {
+    if (!isRuleId(before) || typeof now !== "string" || !isRuleId(now)) {
+      errors.push(
+        `${where}: renamed "${before}" must map a rule id to a rule id ("<plugin>/<rule>")`,
+      );
+      return null;
+    }
+    parsed[before] = now;
+  }
+  return parsed;
+}
+
+/** `"<plugin>/<rule>"`, or `"<plugin>/convention/<rule>"` for a rule of a team convention. */
+function isRuleId(value: string): boolean {
+  const parts = value.split("/");
+  return (
+    (parts.length === 2 || (parts.length === 3 && parts[1] === "convention")) &&
+    parts.every((part) => part !== "")
+  );
+}
+
+/** The test patterns the packs add to the default `exclude` (`Plugin.defaultExclude`), in order. */
+export function packExcludes(plugins: readonly Plugin[]): readonly string[] {
+  return plugins.flatMap((plugin) => plugin.defaultExclude ?? []);
+}
+
+/**
+ * The versions a plugin's facts were verified on (`Plugin.factsVerified`): each a semver range
+ * with its evidence; null when one is malformed.
+ */
+function parseFactsVerified(
+  value: unknown,
+  where: string,
+  errors: string[],
+): Readonly<Record<string, VerifiedFacts>> | null {
+  if (!isRecord(value)) {
+    errors.push(`${where}: factsVerified must be an object of packages to { verified, evidence }`);
+    return null;
+  }
+  const parsed: Record<string, VerifiedFacts> = {};
+  for (const [name, entry] of Object.entries(value)) {
+    const verified = isRecord(entry) ? entry.verified : undefined;
+    const evidence = isRecord(entry) ? entry.evidence : undefined;
+    if (
+      typeof verified !== "string" ||
+      semver.validRange(verified) === null ||
+      typeof evidence !== "string" ||
+      evidence === ""
+    ) {
+      errors.push(
+        `${where}: factsVerified["${name}"] must be { verified: "<semver range>", evidence: "<where it was verified>" }`,
+      );
+      return null;
+    }
+    parsed[name] = { verified, evidence };
+  }
+  return parsed;
 }
 
 /** A plugin's own facts (`Plugin.facts`), checked as the config's are; null when one is malformed. */
@@ -624,7 +882,30 @@ function parsePlugins(value: unknown, errors: string[]): readonly Plugin[] {
     seen.add(plugin.name);
     plugins.push(plugin);
   });
+  errors.push(...unpublishedReads(plugins));
   return plugins;
+}
+
+/**
+ * A project rule that reads an analysis its publisher, though loaded, does not publish: a pack
+ * that does not match the version of the other. A publisher left out of the config is not an
+ * error: the rule reports that it is not checked. A lazy rule's `reads` is in its code, so it is
+ * checked when the rule loads (`loadRules`), with the same message.
+ */
+function unpublishedReads(plugins: readonly Plugin[]): string[] {
+  const found: string[] = [];
+  for (const plugin of plugins) {
+    for (const [key, rule] of Object.entries(plugin.rules)) {
+      if (rule.kind !== "project") continue;
+      for (const id of rule.reads ?? []) {
+        const target = readTarget(plugins, id);
+        if (target.kind === "no-analysis") {
+          found.push(unpublishedRead(plugin.name, key, id, target.plugin));
+        }
+      }
+    }
+  }
+  return found;
 }
 
 /** `"error"`, `"off"` ..., or `[severity, { options }]`: the severity and the raw options, if any. */
@@ -647,6 +928,7 @@ function unknownRuleId(ruleId: string, known: Iterable<string>): string {
 function parseRuleSettings(
   value: unknown,
   plugins: readonly Plugin[],
+  conventions: boolean,
   errors: string[],
 ): {
   rules: Readonly<Record<string, RuleSetting>>;
@@ -680,8 +962,23 @@ function parseRuleSettings(
   for (const [ruleId, rule] of known) {
     const raw = given.get(ruleId);
     const specs = rule.meta.options;
-    if (raw !== undefined) ruleOptions[ruleId] = parseRuleOptions(ruleId, specs, raw, errors);
-    else if (specs !== undefined) ruleOptions[ruleId] = defaultOptions(specs);
+    if (raw !== undefined) {
+      ruleOptions[ruleId] = parseRuleOptions(ruleId, specs, raw, errors, conventions);
+    } else if (specs !== undefined) ruleOptions[ruleId] = defaultOptions(specs, conventions);
+  }
+  // A `whenStated` rule that declares `asked` knows the config named it: by its id here, or with
+  // `conventions: true` (the option's own default).
+  for (const [ruleId, rule] of known) {
+    const current = ruleOptions[ruleId];
+    if (
+      rule.meta.whenStated === true &&
+      current !== undefined &&
+      rule.meta.options?.asked !== undefined &&
+      settings[ruleId] !== undefined &&
+      settings[ruleId] !== "off"
+    ) {
+      ruleOptions[ruleId] = { ...current, asked: true };
+    }
   }
   return { rules: settings, ruleOptions };
 }
@@ -748,6 +1045,13 @@ function parsePreset(value: unknown, errors: string[], name = "preset"): Preset 
   return undefined;
 }
 
+/** `conventions`: true turns on the checks of team conventions; false when left out. */
+function parseConventions(value: unknown, errors: string[]): boolean {
+  if (value === undefined || typeof value === "boolean") return value === true;
+  errors.push("conventions must be true or false");
+  return false;
+}
+
 function parseAddons(
   value: unknown,
   plugins: readonly Plugin[],
@@ -765,30 +1069,100 @@ function parseAddons(
   return listed;
 }
 
-const FACT_KINDS: readonly string[] = ["throws", "rejects", "returns", "neverRejects"];
+/** The facts that describe one class itself, not its methods: a `"*"` or `"Class.*"` key cannot hold them. */
+const ONE_CLASS_KINDS: readonly string[] = [
+  "catches",
+  "authenticates",
+  "extends",
+  "inheritedFacts",
+];
+
+const FACT_KINDS: readonly string[] = [
+  "throws",
+  "rejects",
+  "returns",
+  "neverRejects",
+  "cleanup",
+  "catches",
+  "authenticates",
+  "external",
+  "extends",
+  "inheritedFacts",
+];
+
+/**
+ * Fact kinds stateward no longer reads: a line that still has one loads, with one warning that it
+ * has no effect. `reads` said what a package's guard reads; a guard from a package is now left out
+ * of `nestjs/guard-ignores-class-decorator` (R132).
+ */
+const REMOVED_KINDS: Readonly<Record<string, string>> = {
+  reads: "a guard from a package is not checked, so what it reads is not needed",
+};
 
 const RETURNS_SHAPE = '"release" (call the returned function) or { release: "<method>" }';
 
-/** `returns: "release"` or `returns: { release: "unsubscribe" }`: the release trait of a package function. */
-function parseReturns(value: unknown, where: string, errors: string[]): ReleaseFact | undefined {
+const METHOD_NAME = /^[A-Za-z_$][\w$]*$/;
+
+/**
+ * The keys a `returns` fact took until R132 (a second obligation on the value: `opens`,
+ * `closedBy`, `consequence`, `openState`, and what it `held`). The rule that read them is gone:
+ * a line that still has one loads, and a warning says to delete it.
+ */
+const REMOVED_RETURNS_KEYS: readonly string[] = [
+  "opens",
+  "closedBy",
+  "consequence",
+  "openState",
+  "held",
+];
+
+/** `returns: "release"` or `returns: { release: "unsubscribe" }`. */
+function parseReturns(
+  value: unknown,
+  where: string,
+  errors: string[],
+  warnings: Set<string> | undefined,
+): ReleaseFact | undefined {
   if (value === "release") return value;
   if (isRecord(value)) {
     const keys = Object.keys(value);
     const method = value.release;
-    if (keys.length === 1 && typeof method === "string" && /^[A-Za-z_$][\w$]*$/.test(method)) {
+    const removed = keys.filter((key) => REMOVED_RETURNS_KEYS.includes(key));
+    const known = keys.every((key) => key === "release" || removed.includes(key));
+    if (known && typeof method === "string") {
+      if (!METHOD_NAME.test(method)) {
+        errors.push(`${where}.returns.release must be a method name, such as "unsubscribe"`);
+        return undefined;
+      }
+      if (removed.length > 0) {
+        const names = removed.map((key) => `\`${key}\``).join(", ");
+        warnings?.add(
+          `${names} ${removed.length === 1 ? "was" : "were"} removed from stateward and ${removed.length === 1 ? "has" : "have"} no effect; delete ${removed.length === 1 ? "it" : "them"} from ${where}.returns`,
+        );
+      }
       return { release: method };
     }
-    if (keys.length === 1 && typeof method === "string") {
-      errors.push(`${where}.returns.release must be a method name, such as "unsubscribe"`);
-      return undefined;
-    }
   }
-  errors.push(`${where}.returns must be ${RETURNS_SHAPE}`);
+  // `returns: "external"` states a value from outside the program, which is its own fact.
+  const external = value === "external" ? "; did you mean `external: true`?" : "";
+  errors.push(`${where}.returns must be ${RETURNS_SHAPE}${external}`);
   return undefined;
 }
 
+/** The key of a package's lines in `facts` that gives the range of versions they are for. */
+export const VERSIONS_KEY = "@versions";
+
 /** `facts: { axios: { get: { throws: ["AxiosError"] } } }`. */
-function parseFacts(value: unknown, errors: string[]): PackageFactsConfig {
+function parseFacts(
+  value: unknown,
+  errors: string[],
+  /** The config file's line that names a package's function or class, for the error. */
+  lineOf: (name: string, entry: string) => number | undefined = () => undefined,
+  /** Where a package's `"@versions"` range goes; a plugin's facts take none (`factsVerified`). */
+  versions?: Record<string, string>,
+  /** Where a line that still names the placeholder class goes (`PLACEHOLDER_CLASS`). */
+  warnings?: Set<string>,
+): PackageFactsConfig {
   if (value === undefined) return {};
   if (!isRecord(value)) {
     errors.push("facts must be an object: { <package>: { <function>: { throws: [...] } } }");
@@ -802,10 +1176,42 @@ function parseFacts(value: unknown, errors: string[]): PackageFactsConfig {
     }
     const parsed: Record<string, FunctionFacts> = {};
     for (const [fn, entry] of Object.entries(functions)) {
-      const where = `facts["${name}"]["${fn}"]`;
+      if (fn === VERSIONS_KEY) {
+        if (versions === undefined) {
+          errors.push(
+            `facts["${name}"]: "${VERSIONS_KEY}" is for the config's facts; a pack states the versions its facts were verified on with factsVerified`,
+          );
+        } else if (typeof entry === "string" && semver.validRange(entry) !== null) {
+          versions[name] = entry;
+        } else {
+          errors.push(
+            `facts["${name}"]["${VERSIONS_KEY}"] must be a semver range of the versions these facts are for, such as "^3.2.0"`,
+          );
+        }
+        continue;
+      }
+      const line = lineOf(name, fn);
+      const where = `facts["${name}"]["${fn}"]${line === undefined ? "" : ` (line ${String(line)})`}`;
+      const grain = factGrainOf(fn);
+      const owner = grain.kind === "class" ? grain.owner : fn;
+      if (grain.kind !== "package" && owner.includes(WILDCARD)) {
+        errors.push(
+          `${where}: \`${WILDCARD}\` stands for every name, alone (\`"${WILDCARD}"\`) or after a class (\`"Repository.${WILDCARD}"\`)`,
+        );
+        continue;
+      }
+      if (grain.kind !== "function" && isRecord(entry)) {
+        const single = Object.keys(entry).find((kind) => ONE_CLASS_KINDS.includes(kind));
+        if (single !== undefined) {
+          errors.push(
+            `${where}: \`${single}\` states what one class does, so it cannot apply to \`${fn}\`; give the class's own name as the key`,
+          );
+          continue;
+        }
+      }
       if (!isRecord(entry)) {
         errors.push(
-          `${where} must be an object: { throws: [...], rejects: [...], returns: "release", neverRejects: true }`,
+          `${where} must be an object: { throws: [...], rejects: [...], returns: "release", neverRejects: true }, or, for a NestJS class, { catches: [...], authenticates: true }`,
         );
         continue;
       }
@@ -814,22 +1220,85 @@ function parseFacts(value: unknown, errors: string[]): PackageFactsConfig {
         rejects?: readonly string[];
         returns?: ReleaseFact;
         neverRejects?: true;
+        cleanup?: { readonly argument: number };
+        catches?: readonly string[];
+        authenticates?: boolean;
+        external?: true;
+        extends?: string;
+        inheritedFacts?: false;
       } = {};
       for (const [kind, list] of Object.entries(entry)) {
-        if (!FACT_KINDS.includes(kind)) {
+        const removed = REMOVED_KINDS[kind];
+        if (removed !== undefined) {
+          warnings?.add(`${where}.${kind} was removed and has no effect: ${removed}`);
+        } else if (!FACT_KINDS.includes(kind)) {
           errors.push(`${where}: unknown fact "${kind}"; facts are ${orList(FACT_KINDS)}`);
         } else if (kind === "neverRejects") {
           if (list === true) one.neverRejects = true;
           else errors.push(`${where}.neverRejects must be true (leave it out when it can reject)`);
+        } else if (kind === "cleanup") {
+          const argument = isRecord(list) ? list.argument : undefined;
+          if (
+            isRecord(list) &&
+            Object.keys(list).length === 1 &&
+            typeof argument === "number" &&
+            Number.isInteger(argument) &&
+            argument >= 0
+          ) {
+            one.cleanup = { argument };
+          } else {
+            errors.push(
+              `${where}.cleanup must be { argument: <index> }: the argument whose function returns the cleanup`,
+            );
+          }
+        } else if (kind === "external") {
+          if (list === true) one.external = true;
+          else
+            errors.push(
+              `${where}.external must be true (leave it out for a value the program creates)`,
+            );
+        } else if (kind === "inheritedFacts") {
+          if (list === false) one.inheritedFacts = false;
+          else {
+            errors.push(
+              `${where}.inheritedFacts must be false (leave it out when the class's inherited methods do what their facts say)`,
+            );
+          }
+        } else if (kind === "extends") {
+          if (typeof list === "string" && METHOD_NAME.test(list)) one.extends = list;
+          else {
+            errors.push(
+              `${where}.extends must be the name of the class it extends, as the package exports it or a platform error, such as "Error"`,
+            );
+          }
+        } else if (kind === "authenticates") {
+          if (typeof list === "boolean") one.authenticates = list;
+          else errors.push(`${where}.authenticates must be true or false`);
+        } else if (kind === "catches") {
+          if (
+            isStringArray(list) &&
+            list.length > 0 &&
+            (!list.includes("*") || list.length === 1)
+          ) {
+            one.catches = list;
+          } else {
+            errors.push(
+              `${where}.catches must be a non-empty array of error classes, like ["package:axios#AxiosError"], or ["*"] for every error`,
+            );
+          }
         } else if (kind === "returns") {
-          const returns = parseReturns(list, where, errors);
+          const returns = parseReturns(list, where, errors, warnings);
           if (returns !== undefined) one.returns = returns;
         } else if (!isStringArray(list)) {
           errors.push(`${where}.${kind} must be an array of class names`);
-        } else if (kind === "throws") {
-          one.throws = list;
         } else {
-          one.rejects = list;
+          if (list.includes(PLACEHOLDER_CLASS)) {
+            warnings?.add(
+              `${where}.${kind} names \`${PLACEHOLDER_CLASS}\`, which stands for a class: replace it with the class the call ${kind === "throws" ? "throws" : "rejects with"}, or leave the list empty when there is none`,
+            );
+          }
+          if (kind === "throws") one.throws = list;
+          else one.rejects = list;
         }
       }
       if (one.neverRejects === true && (one.rejects ?? []).length > 0) {
@@ -1163,6 +1632,7 @@ function mergeChain(
     "include",
     "exclude",
     "preset",
+    "conventions",
     "rollout",
     "unknowns",
     "maxMemory",
@@ -1202,22 +1672,29 @@ function mergeChain(
   return merged;
 }
 
+/** The ids a config may still name though they changed: renamed, and removed (`renamed.ts`). */
+type Changed = { renames: Renames; removed: ReadonlySet<string>; current: ReadonlySet<string> };
+
 /**
  * An object keyed by rule ids with each renamed id written as it is now (`renamed.ts`), unless a
  * loaded plugin still has the old id; an entry under the new id wins over the old one. An entry
- * whose rule moved to a pack no loaded plugin is is dropped. `notices` gets one line per old id
- * found.
+ * whose rule moved to a pack no loaded plugin is, or whose rule a release removed, is dropped.
+ * `notices` gets one line per old or removed id found.
  */
 function migratedRuleKeys(
   value: unknown,
-  current: ReadonlySet<string>,
+  { renames, removed, current }: Changed,
   notices: Set<string>,
   where: (id: string) => string,
 ): unknown {
   if (!isRecord(value)) return value;
   const renamed: Record<string, unknown> = {};
   for (const [id, entry] of Object.entries(value)) {
-    const now = current.has(id) ? undefined : renamedRule(id);
+    if (!current.has(id) && removed.has(id)) {
+      notices.add(removedNotice(id, where(id)));
+      continue;
+    }
+    const now = current.has(id) ? undefined : renamedRule(renames, id);
     if (now === undefined) {
       renamed[id] = entry;
       continue;
@@ -1233,25 +1710,53 @@ function migratedRuleKeys(
   return renamed;
 }
 
-/** The config with renamed rule ids written as they are now, in `rules` and in each override's. */
+/** A list of add-ons without the ones a release removed, with a notice for each; others as given. */
+function withoutRemoved(
+  value: unknown,
+  { removed }: Changed,
+  notices: Set<string>,
+  where: (id: string) => string,
+): unknown {
+  if (!isStringArray(value)) return value;
+  return value.filter((id) => {
+    if (!removed.has(id)) return true;
+    notices.add(removedNotice(id, where(id)));
+    return false;
+  });
+}
+
+/**
+ * The config with renamed rule ids written as they are now and removed ones dropped, in `rules`,
+ * `addons` and each override's.
+ */
 function migrateRuleIds(
   input: Record<string, unknown>,
-  current: ReadonlySet<string>,
+  changed: Changed,
   notices: Set<string>,
   where: (id: string) => string,
 ): Record<string, unknown> {
   const migrated: Record<string, unknown> = { ...input };
   if (input.rules !== undefined) {
-    migrated.rules = migratedRuleKeys(input.rules, current, notices, where);
+    migrated.rules = migratedRuleKeys(input.rules, changed, notices, where);
+  }
+  if (input.addons !== undefined) {
+    migrated.addons = withoutRemoved(input.addons, changed, notices, where);
   }
   const { overrides } = input;
   if (Array.isArray(overrides)) {
     const list: unknown[] = overrides;
-    migrated.overrides = list.map((item) =>
-      isRecord(item) && item.rules !== undefined
-        ? { ...item, rules: migratedRuleKeys(item.rules, current, notices, where) }
-        : item,
-    );
+    migrated.overrides = list.map((item) => {
+      if (!isRecord(item)) return item;
+      const rules =
+        item.rules === undefined
+          ? {}
+          : { rules: migratedRuleKeys(item.rules, changed, notices, where) };
+      const addons =
+        item.addons === undefined
+          ? {}
+          : { addons: withoutRemoved(item.addons, changed, notices, where) };
+      return { ...item, ...rules, ...addons };
+    });
   }
   return migrated;
 }
@@ -1281,6 +1786,8 @@ export function parseConfig(
   configName = "your config",
   /** The line the config file names an old rule id on, so the notice says where to rename it. */
   lineOf: (id: string) => number | undefined = () => undefined,
+  /** The line the config file names a package's function or class on under `facts`. */
+  factLineOf: (name: string, entry: string) => number | undefined = () => undefined,
 ): ParseResult<Config> {
   if (!isRecord(given)) return { ok: false, errors: ["config must be an object"] };
   const errors: string[] = [];
@@ -1292,18 +1799,34 @@ export function parseConfig(
     const line = lineOf(id);
     return line === undefined ? configName : `${configName}:${String(line)}`;
   };
-  const input = migrateRuleIds(merged, new Set(ruleIds(plugins)), notices, where);
+  const input = migrateRuleIds(
+    merged,
+    {
+      renames: renamesOf(plugins),
+      removed: removedOf(plugins),
+      current: new Set(ruleIds(plugins)),
+    },
+    notices,
+    where,
+  );
   const preset = parsePreset(input.preset, errors);
   const addons = parseAddons(input.addons, plugins, errors);
-  const { rules, ruleOptions } = parseRuleSettings(input.rules ?? {}, plugins, errors);
+  const conventions = parseConventions(input.conventions, errors);
+  const { rules, ruleOptions } = parseRuleSettings(input.rules ?? {}, plugins, conventions, errors);
+  const notes = offByDefaultNotes(plugins, rules, addons);
   const groups = parseGroupSettings(input.groups ?? {}, plugins, errors);
   const include = parseStringList(input.include, "include", defaults.include, errors);
-  const exclude = parseStringList(input.exclude, "exclude", defaults.exclude, errors);
+  const written = parseStringList(input.exclude, "exclude", defaults.exclude, errors);
+  // The packs' test patterns join the list unless the config wrote its own without the defaults.
+  const keepsDefaults = defaults.exclude.every((entry) => written.includes(entry));
+  const exclude = keepsDefaults ? [...new Set([...written, ...packExcludes(plugins)])] : written;
+  const platform = parseStringList(input.platform, "platform", [], errors);
   const overrides = parseOverrides(input.overrides, plugins, errors);
   const ignores = parseIgnores(input.ignores, errors);
   const rollout = parseRollout(input.rollout, errors);
   const unknowns = parseUnknowns(input.unknowns, errors);
-  const facts = parseFacts(input.facts, errors);
+  const factVersions: Record<string, string> = {};
+  const facts = parseFacts(input.facts, errors, factLineOf, factVersions, notices);
   const maxMemory = parseMaxMemory(input.maxMemory, errors);
   if (errors.length > 0 || tsconfig === undefined) return { ok: false, errors };
   return {
@@ -1313,22 +1836,46 @@ export function parseConfig(
       tsconfigAsWritten: tsconfig,
       include,
       exclude,
-      replacesDefaultExclude:
-        input.exclude !== undefined && !defaults.exclude.every((entry) => exclude.includes(entry)),
+      replacesDefaultExclude: input.exclude !== undefined && !keepsDefaults,
+      platform,
       plugins,
       preset,
       addons,
+      conventions,
       rules,
       groups,
       ruleOptions,
       rollout,
       configDir: path.resolve(configDir),
       facts,
+      factVersions,
       overrides,
       ignores,
       unknowns,
       maxMemory,
       warnings: [...notices],
+      notes,
     },
   };
+}
+
+/**
+ * A note for each rule a release made off by default that `rules` turns on, unless `addons`
+ * turns it on too: the config then chose it as an add-on.
+ */
+function offByDefaultNotes(
+  plugins: readonly Plugin[],
+  rules: Readonly<Record<string, RuleSetting>>,
+  addons: readonly string[],
+): string[] {
+  return plugins.flatMap((plugin) =>
+    Object.entries(plugin.rules).flatMap(([key, rule]) => {
+      const ruleId = `${plugin.name}/${key}`;
+      const { offByDefault, addon } = rule.meta;
+      const setting = rules[ruleId];
+      if (offByDefault === undefined || setting === undefined || setting === "off") return [];
+      if (addon !== undefined && addons.includes(`${plugin.name}/${addon}`)) return [];
+      return [offByDefaultNotice(ruleId, offByDefault)];
+    }),
+  );
 }

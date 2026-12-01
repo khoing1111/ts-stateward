@@ -42,7 +42,9 @@ warning[react/dependency-changes-every-render]: effect runs after every render: 
   |
 9 |   }, [onSave]);
   |       ^^^^^^
-  = fix: wrap `onSave` in `useCallback` inside `useCart` (cart.ts:7)
+  = fix: one of
+      - wrap `onSave` in `useCallback` inside `useCart` (cart.ts:7)
+      - or, if the React Compiler compiles this file, set `reactCompiler: true`
   = note: cart.ts:7: `onSave` is created on every render of `useCart`
   = docs: stateward explain react/dependency-changes-every-render
 ```
@@ -82,11 +84,11 @@ When the value comes from a hook in the project that stateward cannot read (buil
 It looks at the dependencies of `useEffect`, `useLayoutEffect`, `useInsertionEffect`, `useMemo` and `useCallback`, and the props of a `memo` component, whose value one of your functions creates on every render: an inline function, an object or array literal, `new X()`, or a new array from `map`, `filter`, `Object.keys` and the like. It follows the value through destructuring, property access and hooks calling hooks, across files. It is silent on:
 
 - a value declared next to the effect, in the same component or hook: `exhaustive-deps` from `eslint-plugin-react-hooks` covers those, but it does not see through a custom hook's return, which is why this rule exists;
-- a value from a package's hook (a data-fetching or form library), including hooks a package builds for you (`create<State>()(…)`, `useSelector.withTypes<State>()`, RTK Query's `export const { useGetItemsQuery } = api`) and your own names for them: package code is not read. Some are known to return the same value each render, by the package they come from: react-redux's `useDispatch()` and `useStore()`, react-router's `useNavigate()`, React's state setters and `dispatch`, and from RTK Query hooks the trigger of `use…Mutation()` and `useLazy…Query()`, `refetch` and `data`;
+- a value from a package's hook (a data-fetching or form library), including hooks a package builds for you (`create<State>()(…)`, `useSelector.withTypes<State>()`, RTK Query's `export const { useGetItemsQuery } = api`) and your own names for them: package code is not read. A package's value is known to be the same each render only where its documentation says so: react-redux's `useDispatch()` and `useStore()` (react-redux 7.1 to 9), and React's state setters and `dispatch`;
 - a prop of a component with its own comparison, `memo(Row, compare)`;
 - a value from a parameter or a prop: it comes from the caller's code;
 - a `let` assigned in a branch the rule cannot see, and a destructuring default (`const { items = [] } = useCart()`);
-- apps built with the React Compiler (`babel-plugin-react-compiler` or `react-compiler-runtime` in the nearest `package.json`): the compiler keeps these values stable.
+- apps built with the React Compiler, when the `reactCompiler` option says so: the compiler keeps these values stable. stateward does not guess it from `package.json`: a dependency does not say that the compiler builds a given file.
 
 A data value built only from the state whose change causes the render (`swatch` built from `hsva`) really changes with that state, so making it stable gains nothing: it is reported as info only (the `derived` kind of `severities`).
 
@@ -109,8 +111,9 @@ Options, set as `rules: { "react/dependency-changes-every-render": ["warning", {
 | --- | --- | --- | --- |
 | `memoProps` | boolean | `true` | Also check the props passed to `memo` components, not only hook dependencies. |
 | `ignore` | list of strings | `[]` | Your hooks and functions (names or globs like use*Form) whose new values you accept. |
-| `stableHooks` | list of strings | `[]` | Your hooks (names or globs like use*Store) whose every returned value is the same each render. `react/effect-response-race` reads this list too; a name here is also the hook the advice for a handler on a `memo` child suggests. |
+| `stableHooks` | list of strings | `[]` | Your hooks (names or globs like use*Store) whose every returned value is the same each render. `react/effect-response-race` reads this list too, and there an entry can name one member of a hook's result (`use*Query.refetch`, `use*Mutation[0]`); this rule reads only entries that name no member. A name here is also the hook the advice for a handler on a `memo` child suggests. |
 | `stableFunctions` | list of strings | `[]` | Your memoized functions (names or globs like bind*Handlers) that return the same value for the same arguments. |
+| `reactCompiler` | boolean | `false` | The React Compiler builds this project: it memoizes the values a component and its hooks create, so they keep their identity and nothing is reported. stateward does not read the build config. |
 | `severities` | object of kinds to "error", "warning", "info" or "off" | `{}` | A severity per place the new value comes from. Kinds: `from-hook`: the value is created inside a hook in the project: wrap it there; `from-function`: the value comes from a plain function of yours (`getColumns(prefix)`), called here or in a hook: wrap the call; `derived`: the value is built from the state whose change causes the render, so stabilising it gains nothing (reported as info). |
 
 Core rule: warning under `recommended` and `strict`. Group: `react/render`.

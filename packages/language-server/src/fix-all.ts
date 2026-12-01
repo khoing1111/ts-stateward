@@ -12,8 +12,8 @@ import type {
 
 /**
  * Where one finding is, and the quick fixes it offers (the first is the one "fix all" applies).
- * `extra` are offered after them but never applied by "fix all": "Ignore this case here" is a
- * decision for a person, not a fix.
+ * `extra` are offered after them but never applied by "fix all": "Ignore this case here" and a
+ * `facts` line for the config are decisions for a person, not fixes.
  */
 export type FixSite = {
   range: Range;

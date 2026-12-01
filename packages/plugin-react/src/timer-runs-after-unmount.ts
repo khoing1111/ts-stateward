@@ -12,7 +12,13 @@ import {
   within,
   type Effect,
 } from "./effects.js";
-import { globalCallName, isReactCall, unwrapped } from "./react.js";
+import {
+  globalCallName,
+  isReactCall,
+  packageGlobalCall,
+  packageGlobalUnknown,
+  unwrapped,
+} from "./react.js";
 import { fitted, waysHint } from "./text.js";
 
 const EXPLAIN = `# react/timer-runs-after-unmount
@@ -58,13 +64,16 @@ A \`cancelAnimationFrame\` needs a number, and a clear call needs more than \`nu
 
 A cleanup that hands the ref to a function stateward cannot see into (\`return () => stopAll(closeTimer)\`), or an effect that returns a function declared outside it, is listed as not checked. Clear the ref in the cleanup itself.
 
+A \`setInterval\` or \`setTimeout\` that a package's types declare as a global is not the platform's until the config's \`platform\` lists the package; until then the place is listed as not checked, with the line to add.
+
 ## What it does not catch
 
-It reports a \`useRef\` that the component assigns \`setTimeout(…)\`, \`setInterval(…)\` or \`requestAnimationFrame(…)\` (also as \`window.setTimeout\`), anywhere in the component, when no effect cleanup clears that ref and the timer's callback (or a function of the component it calls) navigates (\`navigate(…)\`, \`router.push(…)\`, \`history.replace(…)\`); calls a prop or a value from \`useContext\`; dispatches to a store, starts a request (\`fetch\`, \`axios\`) or sends an analytics event (\`track\`, \`analytics.…\`); or writes to storage, \`document\` or another ref. The message names the action. A cleanup clears it when it calls \`clearTimeout(ref.current)\`, \`clearInterval(ref.current)\` or \`cancelAnimationFrame(ref.current)\`, directly, through a copy of the id, or through a helper declared in the component. It is silent on:
+It reports a \`useRef\` that the component assigns \`setTimeout(…)\`, \`setInterval(…)\` or \`requestAnimationFrame(…)\` (also as \`window.setTimeout\`), anywhere in the component, when no effect cleanup clears that ref and the timer's callback (or a function of the component it calls) calls a prop or a value from \`useContext\`; calls the platform's \`fetch\`, \`navigator.sendBeacon\`, \`window.open\` or a \`document\` method; or writes to storage, \`document\` or another ref. The platform's functions are read from their declarations, not their names. The message names the action. A cleanup clears it when it calls \`clearTimeout(ref.current)\`, \`clearInterval(ref.current)\` or \`cancelAnimationFrame(ref.current)\`, directly, through a copy of the id, or through a helper declared in the component. It is silent on:
 
 - a timer whose callback only sets the component's own state;
 - a timer whose id is kept in a variable, an object or a list, not in a \`useRef\`;
 - a timer started in a function outside the component;
+- a call of a package function (a router's \`navigate\`, a store's \`dispatch\`, an analytics call): a name does not say what it does. Pass it in as a prop or read it from context, and the call is checked;
 - a timer an effect starts that \`react/effect-missing-cleanup\` already reports: one cause, one message.
 
 ## Turn it on or off
@@ -177,15 +186,14 @@ function functionOf(
   return undefined;
 }
 
-const ROUTER_METHODS: ReadonlySet<string> = new Set(["push", "replace", "back", "forward", "go"]);
-const STORAGE_METHODS: ReadonlySet<string> = new Set(["setItem", "removeItem", "clear"]);
-const STORE_NAMES: ReadonlySet<string> = new Set(["dispatch"]);
-const REQUEST_NAMES: ReadonlySet<string> = new Set(["fetch", "axios", "sendBeacon"]);
-const ANALYTICS_NAMES: ReadonlySet<string> = new Set([
-  "track",
-  "trackEvent",
-  "logEvent",
-  "analytics",
+/** The platform's storage methods that write (`Storage`, read from the declaration). */
+const STORAGE_WRITES: ReadonlySet<string> = new Set(["setItem", "removeItem", "clear"]);
+
+/** The platform's globals whose writes outlive a component. */
+const LASTING_GLOBALS: ReadonlySet<string> = new Set([
+  "document",
+  "localStorage",
+  "sessionStorage",
 ]);
 
 /** The name at the root of `a.b.c`: `a`. */
@@ -213,8 +221,10 @@ function fromContext(types: TypeQueries, identifier: ts.Expression): boolean {
 }
 
 /**
- * The call that still has an effect once the component is gone, as written: `navigate(…)`, a prop
- * or context callback, a store dispatch, a request, storage, analytics. Undefined for anything else.
+ * The call that still has an effect once the component is gone, as written: a prop or context
+ * callback, or the platform's `fetch`, `navigator.sendBeacon`, a storage write, a `document` call or
+ * `window.open`, each read from its declaration. Undefined for anything else: a package's function
+ * says what it does only through its contract.
  */
 function lastingCall(
   types: TypeQueries,
@@ -228,25 +238,16 @@ function lastingCall(
   const root = rootOf(target);
   if (fromContext(types, root)) return shown;
   if (ts.isIdentifier(target)) {
-    const name = target.text;
-    if (name === "navigate" || STORE_NAMES.has(name) || REQUEST_NAMES.has(name)) return shown;
-    if (ANALYTICS_NAMES.has(name)) return shown;
-    return undefined;
+    return target.text === "fetch" && types.isPlatformName(target) ? shown : undefined;
   }
   if (!ts.isPropertyAccessExpression(target) || !ts.isIdentifier(root)) return undefined;
+  if (!types.isPlatformName(root) || !types.isPlatformName(target.name)) return undefined;
   const method = target.name.text;
   const base = root.text;
-  if (
-    (base === "router" || base === "history" || base === "navigation") &&
-    ROUTER_METHODS.has(method)
-  ) {
+  if ((base === "localStorage" || base === "sessionStorage") && STORAGE_WRITES.has(method)) {
     return shown;
   }
-  if ((base === "localStorage" || base === "sessionStorage") && STORAGE_METHODS.has(method))
-    return shown;
-  if (STORE_NAMES.has(method)) return shown;
-  if (ANALYTICS_NAMES.has(base) || ANALYTICS_NAMES.has(method) || REQUEST_NAMES.has(base))
-    return shown;
+  if (base === "navigator" && method === "sendBeacon") return shown;
   if (base === "document" || (base === "window" && method === "open")) return shown;
   return undefined;
 }
@@ -290,7 +291,7 @@ function lastingEffectOf(
         declaration.initializer !== undefined &&
         isReactCall(types, declaration.initializer, "useRef");
       const isGlobalWrite =
-        ts.isIdentifier(root) && ["document", "localStorage", "sessionStorage"].includes(root.text);
+        ts.isIdentifier(root) && LASTING_GLOBALS.has(root.text) && types.isPlatformName(root);
       if (isRefWrite || isGlobalWrite) {
         found = `${textOf(node.left, sourceFile)} = …`;
         return;
@@ -420,6 +421,48 @@ function unmountOf(
   return result;
 }
 
+/**
+ * Every `ref.current = setTimeout(…)` outside the effects whose timer another package declares,
+ * with that timer's name and packages.
+ */
+function packageTimersOf(
+  types: TypeQueries,
+  ref: ts.VariableDeclaration,
+  effects: readonly Effect[],
+  ownPackage: string | undefined,
+): { call: ts.CallExpression; timer: { name: string; packages: readonly string[] } }[] {
+  const owner = enclosingFunction(ref);
+  if (owner === undefined) return [];
+  const names: ReadonlySet<string> = new Set(KIND_OF.keys());
+  const found: { call: ts.CallExpression; timer: { name: string; packages: readonly string[] } }[] =
+    [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) &&
+      node.left.name.text === "current" &&
+      isRef(types, node.left.expression, ref)
+    ) {
+      const right = unwrapped(node.right);
+      const own = enclosingFunction(node);
+      const timer = ts.isCallExpression(right)
+        ? packageGlobalCall(types, right, names, ownPackage)
+        : undefined;
+      if (
+        ts.isCallExpression(right) &&
+        timer !== undefined &&
+        !effects.some((effect) => effect.callback === own)
+      ) {
+        found.push({ call: right, timer });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(owner);
+  return found;
+}
+
 /** Every `ref.current = setTimeout(…)` in the component, handlers and effects alike. */
 function assignmentsOf(
   types: TypeQueries,
@@ -527,6 +570,16 @@ function checkRef(ctx: FileContext, ref: ts.VariableDeclaration, effects: readon
   if (owner === undefined) return;
   const mine = effects.filter((effect) => effect.owner === owner);
   const assigned = assignmentsOf(types, ref, owner, mine);
+  // A timer another package declares may not be the platform's. In an effect, the effect rule
+  // already names that call as not checked.
+  const ownPackage = types.packageOf(ctx.file);
+  const unread = packageTimersOf(types, ref, mine, ownPackage).at(0);
+  if (unread !== undefined) {
+    ctx.unknown({
+      ...packageGlobalUnknown(unread.timer, `whether \`${ref.name.text}\` is cleared on unmount`),
+      node: unread.call,
+    });
+  }
   if (assigned.length === 0) return;
   const unmount = unmountOf(ctx.sourceFile, types, ref, mine, owner);
   const kinds = [...new Set(assigned.map((each) => each.kind))];

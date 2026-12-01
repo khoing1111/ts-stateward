@@ -2,6 +2,7 @@ import path from "node:path";
 import picomatch from "picomatch";
 import ts from "typescript";
 import type { ResultCache } from "../cache.js";
+import { codeOnOneLine } from "../code-text.js";
 import {
   computeFingerprints,
   declarationTextHash,
@@ -18,14 +19,33 @@ import type { HostQuery, ProgramRecord } from "./program-record.js";
 import { declarationAtPath, declarationPath } from "./qualified-ids.js";
 import { displayPath } from "../display-path.js";
 import { expandTsconfigs } from "../tsconfigs.js";
+import { testRunnerFiles } from "../test-runner.js";
+import {
+  checkFactKeys,
+  factGrainOf,
+  factKeysDigest,
+  pathOf,
+  readFactKeyChecks,
+} from "../package-facts.js";
+import type { FactKeyCheck } from "../package-facts.js";
+import { declaredPackageOf } from "../class-id.js";
 import type {
   AliasRef,
+  BuiltinType,
   Config,
+  DecoratorMetadata,
+  FactModule,
+  FactTarget,
+  GenericBase,
+  InstanceClasses,
+  TypeArgument,
+  MetadataType,
   FixForm,
   FixVerdict,
   Literal,
   NarrowedMembers,
   NarrowingTest,
+  PackageFactsConfig,
   FlowKind,
   FlowVia,
   ReferenceForm,
@@ -35,6 +55,8 @@ import type {
   SymbolRef,
   TextEdit,
   TypeQueries,
+  TypeShape,
+  TypeShapeProperty,
 } from "../types.js";
 
 /** The tsconfig could not be read or is invalid. */
@@ -147,11 +169,24 @@ export type ProjectUnit = {
    * TypeScript 6's default, on). Read from the tsconfig: no program is built for it.
    */
   readonly strictNullChecks: boolean;
+  /** The test-runner configs, absolute, whose test files could not be read (`test-runner.ts`). */
+  readonly unreadTestConfigs: readonly string[];
   /**
    * Whether `module` resolves to declarations (types) from the project's folder, by its options:
    * `react` does when `@types/react` or a typed `react` is installed. No program is built for it.
    */
   typesResolve(module: string): boolean;
+  /**
+   * What each key of the config's `facts` resolves to in this program (`checkFactKeys`). A
+   * project whose program a run proved unchanged answers from its record when the facts are the
+   * same; otherwise the program is built.
+   */
+  factKeys(facts: PackageFactsConfig): readonly FactKeyCheck[];
+  /**
+   * Whether an own file imports `module` or one of its subpaths (`importedModules`): a rule that
+   * reads a library by its types has nothing to say when no file uses the library.
+   */
+  importsModule(module: string): boolean;
   /**
    * Binds the program (creating its type checker), which gives every node its parent: call it
    * before a rule or a plugin sees a node of `files`. Parsing does not set parents.
@@ -697,6 +732,59 @@ function unresolvedImportsOf(program: ts.Program, file: string): readonly Unreso
   return found;
 }
 
+/**
+ * The package modules one file imports, as TypeScript reads its imports (not its text): import
+ * and export declarations, `import x = require(…)`, `import(…)`, `require(…)`, `import("…")`
+ * types, and the JSX runtime a file with JSX uses by the project's `jsx` option. Relative and
+ * absolute paths are left out: they name the project's own files.
+ */
+export function importedModules(sourceFile: ts.SourceFile, options: ts.CompilerOptions): string[] {
+  const found = new Set<string>();
+  const add = (specifier: ts.Node | undefined): void => {
+    if (specifier === undefined || !ts.isStringLiteralLike(specifier)) return;
+    const name = specifier.text;
+    if (name === "" || name.startsWith(".") || path.isAbsolute(name)) return;
+    found.add(name);
+  };
+  const seen = { jsx: false };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      add(node.moduleSpecifier);
+    } else if (ts.isExternalModuleReference(node)) {
+      add(node.expression);
+    } else if (ts.isImportTypeNode(node)) {
+      const argument = node.argument;
+      if (ts.isLiteralTypeNode(argument)) add(argument.literal);
+    } else if (ts.isCallExpression(node)) {
+      const [first] = node.arguments;
+      const dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const required = ts.isIdentifier(node.expression) && node.expression.text === "require";
+      if (dynamic || required) add(first);
+    } else if (
+      ts.isJsxElement(node) ||
+      ts.isJsxSelfClosingElement(node) ||
+      ts.isJsxFragment(node)
+    ) {
+      seen.jsx = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  if (seen.jsx) {
+    if (options.jsx === ts.JsxEmit.ReactJSX || options.jsx === ts.JsxEmit.ReactJSXDev) {
+      found.add(`${options.jsxImportSource ?? "react"}/jsx-runtime`);
+    } else if (options.jsx === ts.JsxEmit.React && options.jsxFactory === undefined) {
+      found.add("react");
+    }
+  }
+  return [...found].sort();
+}
+
+/** Whether `imported` (as `importedModules` gives them) names `module` or one of its subpaths. */
+export function importsModuleIn(imported: readonly string[], module: string): boolean {
+  return imported.some((name) => name === module || name.startsWith(`${module}/`));
+}
+
 /** Whether a project with these options checks with `strictNullChecks` (TypeScript 6: on unless turned off). */
 export function checksNulls(options: ts.CompilerOptions): boolean {
   return options.strictNullChecks ?? options.strict ?? true;
@@ -824,11 +912,7 @@ const libraryCache = new Map<string, CachedSource>();
 const DEFAULT_LIB_DIRECTORY = toTypeScriptPath(path.dirname(ts.getDefaultLibFilePath({})));
 
 function isLibraryFile(fileName: string): boolean {
-  return isTypeScriptLib(fileName) || fileName.includes("/node_modules/");
-}
-
-function isTypeScriptLib(fileName: string): boolean {
-  return fileName.startsWith(DEFAULT_LIB_DIRECTORY);
+  return fileName.startsWith(DEFAULT_LIB_DIRECTORY) || fileName.includes("/node_modules/");
 }
 
 /**
@@ -870,12 +954,6 @@ export function hostWithOverlays(
   trustCache = false,
   /** Parse the JSDoc of TypeScript files too: a rule that is on reads it (`RuleMeta.needsJsDoc`). */
   jsDoc = false,
-  /**
-   * The files kept in the process-wide `libraryCache` rather than in `cache`. A package's own
-   * JavaScript (`openPackageSource`) goes in `cache`, so it is freed with the package's program:
-   * kept for the process, the packages a first run reads held over 500 MB on a large app.
-   */
-  shared: (fileName: string) => boolean = isLibraryFile,
 ): ts.CompilerHost {
   const base = ts.createCompilerHost(options, true);
   return {
@@ -894,7 +972,7 @@ export function hostWithOverlays(
           ? { ...requested, jsDocParsingMode: ts.JSDocParsingMode.ParseForTypeErrors }
           : requested;
       const optionsKey = parseKey(languageVersionOrOptions, options);
-      const store = shared(fileName) ? libraryCache : cache;
+      const store = library ? libraryCache : cache;
       // By parse settings and name: two projects (a Vite app and its node config) read the same
       // library file with different settings, and one entry per name made each evict the other,
       // so every program parsed TypeScript's lib files and @types/react again.
@@ -951,6 +1029,8 @@ function ownFileNames(
   config: Config,
   cwd: string,
   claimed: ReadonlySet<string>,
+  /** Whether a file is a test by the project's test-runner config (`test-runner.ts`). */
+  isTest: (file: string) => boolean,
 ): string[] {
   const included = matcher(config.include);
   const excluded = matcher(config.exclude);
@@ -959,7 +1039,7 @@ function ownFileNames(
     if (claimed.has(file)) continue;
     const relative = path.relative(cwd, file).split(path.sep).join("/");
     const generated = file.endsWith(".d.ts") || file.includes("/node_modules/");
-    if (!generated && included(relative) && !excluded(relative)) own.push(file);
+    if (!generated && included(relative) && !excluded(relative) && !isTest(file)) own.push(file);
   }
   return own;
 }
@@ -976,6 +1056,214 @@ function isArrayLike(checker: ts.TypeChecker, type: ts.Type): boolean {
   const length = checker.getPropertyOfType(type, "length");
   if (length === undefined) return false;
   return (checker.getTypeOfSymbol(length).flags & ts.TypeFlags.NumberLike) !== 0;
+}
+
+/** `TypeQueries.instanceClassesOf`: the classes an awaited type holds, through unions, arrays and wrappers. */
+function instanceClassesOfType(
+  checker: ts.TypeChecker,
+  start: ts.Type,
+  depth: number,
+): InstanceClasses {
+  const classes: {
+    name: string;
+    declaration: ts.ClassDeclaration;
+    path: string;
+    whole: boolean;
+  }[] = [];
+  let any = false;
+  const seen = new Set<ts.Type>();
+  const visit = (type: ts.Type, path: string, left: number, whole = true): void => {
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) {
+      any = true;
+      return;
+    }
+    if (seen.has(type)) return;
+    seen.add(type);
+    const awaited = checker.getAwaitedType(type);
+    if (awaited !== undefined && awaited !== type) {
+      visit(awaited, path, left, whole);
+      return;
+    }
+    if (type.isUnionOrIntersection()) {
+      // A class in an intersection (`User & { orders: Order[] }`) is part of the value's type.
+      const part = whole && !type.isIntersection();
+      for (const member of type.types) visit(member, path, left, part);
+      return;
+    }
+    if (!(type.flags & ts.TypeFlags.Object)) return;
+    if (checker.isArrayType(type) || checker.isTupleType(type)) {
+      if (!isTypeReference(type)) return;
+      for (const element of checker.getTypeArguments(type)) visit(element, `${path}[]`, left);
+      return;
+    }
+    const symbol = type.getSymbol();
+    const declaration = symbol?.declarations?.find(ts.isClassDeclaration);
+    if (symbol !== undefined && declaration !== undefined) {
+      // The instance side only: `typeof User` (the constructor) has the same symbol.
+      const instance = isTypeReference(type) ? type.target : type;
+      if (instance === checker.getDeclaredTypeOfSymbol(symbol)) {
+        classes.push({ name: symbol.getName(), declaration, path, whole });
+      }
+      return;
+    }
+    if (left <= 0 || type.getCallSignatures().length > 0) return;
+    for (const property of checker.getPropertiesOfType(type)) {
+      const name = property.getName();
+      visit(checker.getTypeOfSymbol(property), path === "" ? name : `${path}.${name}`, left - 1);
+    }
+  };
+  visit(start, "", depth);
+  return { classes, any };
+}
+
+/** How many base types `genericBaseOf` reads above the type itself. */
+const GENERIC_BASE_DEPTH = 8;
+
+/**
+ * `TypeQueries.genericBaseOf`: the nearest generic base of a package, with its type arguments,
+ * through `this` and type parameters (their constraint) and the members of an intersection. A
+ * base written with the subclass's own type parameter (`class Base<T> extends Repository<T>`) is
+ * given the argument the value's type gives that parameter (`Base<User>` gives `User`).
+ */
+function genericBaseOfType(
+  checker: ts.TypeChecker,
+  start: ts.Type,
+  inPackage: (symbol: ts.Symbol) => boolean,
+  names: ReadonlySet<string>,
+): GenericBase | undefined {
+  const members = start.isUnion()
+    ? start.types.filter((one) => !(one.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)))
+    : [start];
+  const [only] = members;
+  if (only === undefined || members.length > 1) return undefined;
+  const argumentOf = (type: ts.Type): TypeArgument => {
+    const symbol = type.getSymbol();
+    const declaration = symbol?.declarations?.find(ts.isClassDeclaration);
+    const instance = isTypeReference(type) ? type.target : type;
+    return symbol !== undefined &&
+      declaration !== undefined &&
+      instance === checker.getDeclaredTypeOfSymbol(symbol)
+      ? { kind: "class", name: symbol.getName(), declaration }
+      : { kind: "other", text: checker.typeToString(type) };
+  };
+  type Visit = { type: ts.Type; given: ReadonlyMap<ts.Type, ts.Type> };
+  const seen = new Set<ts.Type>();
+  let level: Visit[] = [{ type: only, given: new Map() }];
+  for (let depth = 0; depth <= GENERIC_BASE_DEPTH && level.length > 0; depth++) {
+    const next: Visit[] = [];
+    for (const { type, given } of level) {
+      if (seen.has(type)) continue;
+      seen.add(type);
+      // `this` in a class's method, or a type parameter: read its constraint (the class itself).
+      if (type.flags & ts.TypeFlags.TypeParameter) {
+        const constraint = checker.getBaseConstraintOfType(type);
+        if (constraint !== undefined && constraint !== type) next.push({ type: constraint, given });
+        continue;
+      }
+      // `getRepository(User).extend({ … })` gives `Repository<User> & { … }`: read each member.
+      if (type.isIntersection()) {
+        for (const member of type.types) next.push({ type: member, given });
+        continue;
+      }
+      const written = isTypeReference(type) ? checker.getTypeArguments(type) : [];
+      const actual = written.map((one) => given.get(one) ?? one);
+      const symbol = type.getSymbol();
+      if (symbol !== undefined && names.has(symbol.getName()) && inPackage(symbol)) {
+        return { name: symbol.getName(), typeArguments: actual.map(argumentOf) };
+      }
+      const target = isTypeReference(type) ? type.target : type;
+      if (!target.isClassOrInterface()) continue;
+      const parameters = target.typeParameters ?? [];
+      const passed = new Map<ts.Type, ts.Type>();
+      parameters.forEach((parameter, index) => {
+        const argument = actual[index];
+        if (argument !== undefined) passed.set(parameter, argument);
+      });
+      for (const base of checker.getBaseTypes(target)) next.push({ type: base, given: passed });
+    }
+    level = next;
+  }
+  return undefined;
+}
+
+/**
+ * `TypeQueries.isOrExtends`: whether a type, or one of its base types up to `GENERIC_BASE_DEPTH`
+ * levels, is declared by one of `classes`. A class's own type (`typeof Store`) is read as its
+ * instances, `this` and a type parameter as their constraint, an intersection as its members.
+ */
+function isOrExtendsType(
+  checker: ts.TypeChecker,
+  start: ts.Type,
+  classes: ReadonlySet<ts.Node>,
+): boolean {
+  const members = start.isUnion()
+    ? start.types.filter((one) => !(one.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)))
+    : [start];
+  const [only] = members;
+  if (only === undefined || members.length > 1) return false;
+  const seen = new Set<ts.Type>();
+  let level: ts.Type[] = [only];
+  for (let depth = 0; depth <= GENERIC_BASE_DEPTH && level.length > 0; depth++) {
+    const next: ts.Type[] = [];
+    for (const type of level) {
+      if (seen.has(type)) continue;
+      seen.add(type);
+      if (type.flags & ts.TypeFlags.TypeParameter) {
+        const constraint = checker.getBaseConstraintOfType(type);
+        if (constraint !== undefined && constraint !== type) next.push(constraint);
+        continue;
+      }
+      if (type.isIntersection()) {
+        next.push(...type.types);
+        continue;
+      }
+      const symbol = type.getSymbol();
+      if ((symbol?.declarations ?? []).some((declaration) => classes.has(declaration))) {
+        return true;
+      }
+      const target = isTypeReference(type) ? type.target : type;
+      if (target.isClassOrInterface()) {
+        next.push(...checker.getBaseTypes(target));
+        continue;
+      }
+      // A class read as a value (`Store.create()`): its static side, read as its instances.
+      if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Class) {
+        const instance = checker.getDeclaredTypeOfSymbol(symbol);
+        if (instance !== type) next.push(instance);
+      }
+    }
+    level = next;
+  }
+  return false;
+}
+
+/** Whether a written type names a type parameter anywhere in it (`T`, `T[]`, `Promise<T>`, `T["id"]`). */
+function holdsTypeParameter(checker: ts.TypeChecker, node: ts.TypeNode): boolean {
+  let found = false;
+  const visit = (current: ts.Node): void => {
+    if (found) return;
+    if (
+      ts.isTypeReferenceNode(current) &&
+      checker.getTypeFromTypeNode(current).flags & ts.TypeFlags.TypeParameter
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(current, visit);
+  };
+  visit(node);
+  return found;
+}
+
+/**
+ * Whether a declaration is in the global scope: in a `declare global` block, or in a file that is
+ * not a module (TypeScript's lib, a script `.d.ts`).
+ */
+function isGlobalDeclaration(declaration: ts.Node): boolean {
+  for (let node: ts.Node = declaration.parent; ; node = node.parent) {
+    if (ts.isSourceFile(node)) return !ts.isExternalModule(node);
+    if (ts.isModuleDeclaration(node)) return (node.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
+  }
 }
 
 function compareLabels(a: Literal, b: Literal): number {
@@ -1032,6 +1320,17 @@ function isAnonymousObject(type: ts.Type): boolean {
   );
 }
 
+/** Which of TypeScript's own types `type` is, from its flags (`TypeQueries.builtinTypeOf`). */
+function builtinOf(type: ts.Type): BuiltinType | undefined {
+  if ((type.flags & ts.TypeFlags.Any) !== 0) return "any";
+  if ((type.flags & ts.TypeFlags.Unknown) !== 0) return "unknown";
+  if ((type.flags & ts.TypeFlags.Never) !== 0) return "never";
+  if ((type.flags & ts.TypeFlags.Void) !== 0) return "void";
+  if ((type.flags & ts.TypeFlags.Undefined) !== 0) return "undefined";
+  if ((type.flags & ts.TypeFlags.Null) !== 0) return "null";
+  return undefined;
+}
+
 function widened(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
   return type.isTypeParameter() ? checker.getBaseConstraintOfType(type) : type;
 }
@@ -1075,6 +1374,27 @@ function isPromiseType(checker: ts.TypeChecker, type: ts.Type): boolean {
   if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
   const awaited = checker.getAwaitedType(type);
   return awaited !== undefined && awaited !== type;
+}
+
+/** A type that stands for another one not known where it is declared (`T`, `T[K]`, `T extends U ? X : Y`). */
+const STANDS_FOR_ANOTHER =
+  ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.InstantiableNonPrimitive;
+
+/**
+ * Whether a value of the type can be a promise: a promise-like type, `any`, `unknown`, a type
+ * parameter or a type built on one, a type the global `Promise` is assignable to (`object`,
+ * `{}`), or a union or an intersection with such a member.
+ */
+function mayBePromiseType(checker: ts.TypeChecker, type: ts.Type): boolean {
+  if (type.flags & STANDS_FOR_ANOTHER) return true;
+  if (type.isUnion()) return type.types.some((part) => mayBePromiseType(checker, part));
+  if (type.isIntersection()) return type.types.some((part) => mayBePromiseType(checker, part));
+  if (isPromiseType(checker, type)) return true;
+  const promise = checker.resolveName("Promise", undefined, ts.SymbolFlags.Type, false);
+  return (
+    promise !== undefined &&
+    checker.isTypeAssignableTo(checker.getDeclaredTypeOfSymbol(promise), type)
+  );
 }
 
 const NULLISH = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
@@ -1146,7 +1466,7 @@ function definesMarker(type: ts.TypeNode): boolean {
 /**
  * The declarations of a file whose written type states a guarantee, in source order
  * (`TypeQueries.statedDeclarationsIn`). A function's return type is not one: what it states
- * (`Release<…>`) reaches the code through each call, which a rule reads there.
+ * (`Owned<…>`) reaches the code through each call, which a rule reads there.
  */
 function statedDeclarationsOf(
   checker: ts.TypeChecker,
@@ -1377,21 +1697,22 @@ function guaranteesOfType(checker: ts.TypeChecker, found: ts.Type): readonly str
 }
 
 /**
- * The literals of the `"__guarantee:<name>"` property of `type` (its first member that states it),
- * without the `undefined` the optional property adds; undefined when no member states it.
+ * The literals of the optional property `property` of `type` (its first member that states it),
+ * without the `undefined` the optional property adds; undefined when no member states it. A
+ * guarantee's is `"__guarantee:<name>"`.
  */
-function guaranteeValuesOfType(
+function markerValuesOfType(
   checker: ts.TypeChecker,
   found: ts.Type,
-  name: string,
+  property: string,
 ): readonly Literal[] | "not-finite" | undefined {
   const type = widened(checker, found);
   if (type === undefined) return undefined;
   for (const member of type.isUnion() ? type.types : [type]) {
     if (member.flags & NULLISH) continue;
-    const property = checker.getPropertyOfType(member, `${GUARANTEE_PREFIX}${name}`);
-    if (property === undefined || !(property.flags & ts.SymbolFlags.Optional)) continue;
-    const value = checker.getTypeOfSymbol(property);
+    const marker = checker.getPropertyOfType(member, property);
+    if (marker === undefined || !(marker.flags & ts.SymbolFlags.Optional)) continue;
+    const value = checker.getTypeOfSymbol(marker);
     const literals: Literal[] = [];
     for (const part of value.isUnion() ? value.types : [value]) {
       if (part.flags & ts.TypeFlags.Undefined) continue;
@@ -1798,7 +2119,7 @@ function isSignal(checker: ts.TypeChecker, type: ts.Type): boolean {
 /** Where the callee takes a signal: a parameter that is one, or an options object holding one. */
 function signalParameter(
   checker: ts.TypeChecker,
-  call: ts.CallExpression,
+  call: ts.CallExpression | ts.NewExpression,
 ): { index: number; property: "signal" | undefined } | undefined {
   const signature = checker.getResolvedSignature(call);
   if (signature === undefined) return undefined;
@@ -1826,6 +2147,144 @@ function signalParameter(
     if (holds) return { index, property: "signal" };
   }
   return undefined;
+}
+
+/** As `TypeQueries.parameterTakesUnknown`. */
+function takesUnknown(checker: ts.TypeChecker, call: ts.CallExpression, index: number): boolean {
+  if (call.arguments.slice(0, index + 1).some(ts.isSpreadElement)) return false;
+  const declaration = checker.getResolvedSignature(call)?.getDeclaration();
+  if (declaration === undefined || ts.isJSDocSignature(declaration)) return false;
+  const parameter = declaration.parameters[index];
+  if (parameter === undefined || parameter.dotDotDotToken !== undefined) return false;
+  // The declared type, before the call's type arguments replace a type parameter.
+  const type = checker.getTypeAtLocation(parameter);
+  if (type.flags & ts.TypeFlags.Unknown) return true;
+  if (!type.isTypeParameter()) return false;
+  // Only the function's own type parameter: a class's (`Map<K, V>.set`) is fixed by the instance.
+  const owner = type.getSymbol()?.declarations?.[0]?.parent;
+  if (owner !== declaration) return false;
+  const constraint = type.getConstraint();
+  return constraint === undefined || (constraint.flags & ts.TypeFlags.Unknown) !== 0;
+}
+
+/** Whether a declaration is, or is written inside, a type, interface or class with type parameters. */
+function insideGeneric(declaration: ts.Node): boolean {
+  for (let at: ts.Node = declaration; !ts.isSourceFile(at); at = at.parent) {
+    if (
+      (ts.isTypeAliasDeclaration(at) || ts.isInterfaceDeclaration(at) || ts.isClassLike(at)) &&
+      (at.typeParameters ?? []).length > 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** How deep `typeShape` follows nested object types before it gives up. */
+const SHAPE_DEPTH = 8;
+
+/** As `TypeQueries.typeShapeOf`, for a type; `inside` holds the object types being read. */
+function typeShape(
+  isPlatformFile: PlatformFile,
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  inside: readonly ts.Type[],
+): TypeShape | undefined {
+  if (inside.length > SHAPE_DEPTH) return undefined;
+  if (type.flags & ts.TypeFlags.EnumLike) return undefined;
+  if (type.isUnion()) {
+    const members: TypeShape[] = [];
+    let booleans = 0;
+    for (const member of type.types) {
+      if (member.flags & ts.TypeFlags.BooleanLiteral) {
+        booleans += 1;
+        continue;
+      }
+      const shape = typeShape(isPlatformFile, checker, member, inside);
+      if (shape === undefined) return undefined;
+      members.push(shape);
+    }
+    // `boolean` is `true | false` to the checker; a check tests it with `typeof`.
+    if (booleans === 2) members.push({ kind: "primitive", name: "boolean" });
+    else if (booleans === 1) {
+      const literal = type.types.find((member) => member.flags & ts.TypeFlags.BooleanLiteral);
+      const shape =
+        literal === undefined ? undefined : typeShape(isPlatformFile, checker, literal, inside);
+      if (shape === undefined) return undefined;
+      members.push(shape);
+    }
+    return members.length === 1 && members[0] !== undefined
+      ? members[0]
+      : { kind: "union", members };
+  }
+  if (type.flags & ts.TypeFlags.Boolean) return { kind: "primitive", name: "boolean" };
+  const literal = literalOf(checker, type);
+  if (literal !== undefined && !(type.flags & ts.TypeFlags.Intersection)) {
+    return { kind: "literal", literal };
+  }
+  if (type.flags & ts.TypeFlags.String) return { kind: "primitive", name: "string" };
+  if (type.flags & ts.TypeFlags.Number) return { kind: "primitive", name: "number" };
+  if (type.flags & ts.TypeFlags.BigInt) return { kind: "primitive", name: "bigint" };
+  if (!(type.flags & ts.TypeFlags.Object) || type.isIntersection()) return undefined;
+  if (checker.isArrayType(type) && isTypeReference(type)) {
+    const [element] = checker.getTypeArguments(type);
+    const shape =
+      element === undefined
+        ? undefined
+        : typeShape(isPlatformFile, checker, element, [...inside, type]);
+    return shape === undefined ? undefined : { kind: "array", element: shape };
+  }
+  if (checker.isTupleType(type)) return undefined;
+  if (isTypeReference(type) && checker.getTypeArguments(type).length > 0) return undefined;
+  if ((type.aliasTypeArguments ?? []).length > 0) return undefined;
+  if (type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0) {
+    return undefined;
+  }
+  if (checker.getIndexInfosOfType(type).length > 0) return undefined;
+  const symbol = type.getSymbol();
+  const declarations = symbol?.declarations ?? [];
+  if (declarations.some((one) => isPlatformFile(one.getSourceFile()))) {
+    return undefined;
+  }
+  const named = type.aliasSymbol?.getName() ?? symbol?.getName();
+  const name = named === undefined || named.startsWith("__") ? undefined : named;
+  // The type's identity: two types of one name (`billing.Address`, `shipping.Address`) differ.
+  const first = declarations[0];
+  const id =
+    first === undefined
+      ? checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation)
+      : `${first.getSourceFile().fileName}:${String(first.pos)}`;
+  if (inside.includes(type)) {
+    return name === undefined ? undefined : { kind: "recursive", id, name };
+  }
+  const hidden = declarations.some(
+    (one) =>
+      ts.isClassLike(one) &&
+      one.members.some(
+        (member) =>
+          (member.name !== undefined && ts.isPrivateIdentifier(member.name)) ||
+          (ts.getCombinedModifierFlags(member) &
+            (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) !==
+            0,
+      ),
+  );
+  if (hidden || declarations.some(insideGeneric)) return undefined;
+  const properties: TypeShapeProperty[] = [];
+  for (const property of checker.getPropertiesOfType(type)) {
+    if (property.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Accessor)) return undefined;
+    const shape = typeShape(isPlatformFile, checker, checker.getTypeOfSymbol(property), [
+      ...inside,
+      type,
+    ]);
+    if (shape === undefined) return undefined;
+    properties.push({
+      name: property.getName(),
+      optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
+      shape,
+    });
+  }
+  const text = name ?? checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
+  return { kind: "object", id, name, text: text.replace(/\s+/g, " ").trim(), properties };
 }
 
 function withoutNullish(type: ts.Type): readonly ts.Type[] {
@@ -2059,7 +2518,7 @@ function tagText(tag: ts.JSDocTag, sourceFile: ts.SourceFile): string {
 }
 
 function shortText(node: ts.Node, sourceFile: ts.SourceFile): string {
-  const text = node.getText(sourceFile).replace(/\s+/g, " ").trim();
+  const text = codeOnOneLine(node.getText(sourceFile));
   return text.length <= REFERENCE_TEXT_MAX ? text : `${text.slice(0, REFERENCE_TEXT_MAX - 1)}…`;
 }
 
@@ -2309,7 +2768,7 @@ function createLedgerScan(
     );
   };
 
-  /** A rest parameter states a trait by its elements: `...stops: Release<…>[]`. */
+  /** A rest parameter states a trait by its elements: `...stops: Owned<…>[]`. */
   const restTraits = (type: ts.TypeNode, wanted: ReadonlySet<string>): string[] => {
     const checker = typeChecker();
     const element = checker.getIndexTypeOfType(
@@ -3961,12 +4420,29 @@ function onlyPrimitives(checker: ts.TypeChecker, found: ts.Type, depth: number):
  */
 const REACHABLE_END_CODES: ReadonlySet<number> = new Set([2366, 2355, 2534, 7030]);
 
-/** A file of the platform: TypeScript's own lib, or Node's types. */
-function isPlatformSourceFile(program: ts.Program, file: ts.SourceFile): boolean {
-  return (
-    program.isSourceFileDefaultLibrary(file) ||
-    /[\\/]node_modules[\\/]@types[\\/]node[\\/]/.test(file.fileName)
-  );
+/** Whether a file is of the platform (`platformFiles`). */
+type PlatformFile = (file: ts.SourceFile) => boolean;
+
+/**
+ * The platform's packages every project has: Node's types. TypeScript's own lib is the platform
+ * too; the config's `platform` adds more (`bun-types`, `@cloudflare/workers-types`).
+ */
+export const PLATFORM_PACKAGES: readonly string[] = ["@types/node"];
+
+/** `@types/node` as a path pattern: `/node_modules/@types/node/`, either slash. */
+function packagePathPattern(name: string): string {
+  const escaped = name.split("/").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return `[\\\\/]node_modules[\\\\/]${escaped.join("[\\\\/]")}[\\\\/]`;
+}
+
+/**
+ * The test of whether a file is of the platform: TypeScript's own lib, or a file of one of the
+ * platform's packages (`PLATFORM_PACKAGES` and the config's `platform`).
+ */
+function platformFiles(program: ts.Program, extra: readonly string[]): PlatformFile {
+  const names = [...new Set([...PLATFORM_PACKAGES, ...extra])];
+  const pattern = new RegExp(names.map(packagePathPattern).join("|"));
+  return (file) => program.isSourceFileDefaultLibrary(file) || pattern.test(file.fileName);
 }
 
 /** Properties of the platform's types that are plain data on the closed list, as `<type>.<name>`. */
@@ -4004,6 +4480,224 @@ function isNumberType(type: ts.Type): boolean {
   return (type.flags & ts.TypeFlags.NumberLike) !== 0;
 }
 
+const OBJECT: MetadataType = { kind: "global", name: "Object" };
+const UNDEFINED: MetadataType = { kind: "undefined" };
+
+/** The type nodes whose constructor is fixed by their kind (`number` is `Number`). */
+const KEYWORD_METADATA: ReadonlyMap<ts.SyntaxKind, MetadataType> = new Map<
+  ts.SyntaxKind,
+  MetadataType
+>([
+  [ts.SyntaxKind.VoidKeyword, UNDEFINED],
+  [ts.SyntaxKind.UndefinedKeyword, UNDEFINED],
+  [ts.SyntaxKind.NeverKeyword, UNDEFINED],
+  [ts.SyntaxKind.FunctionType, { kind: "global", name: "Function" }],
+  [ts.SyntaxKind.ConstructorType, { kind: "global", name: "Function" }],
+  [ts.SyntaxKind.ArrayType, { kind: "global", name: "Array" }],
+  [ts.SyntaxKind.TupleType, { kind: "global", name: "Array" }],
+  [ts.SyntaxKind.BooleanKeyword, { kind: "global", name: "Boolean" }],
+  [ts.SyntaxKind.TemplateLiteralType, { kind: "global", name: "String" }],
+  [ts.SyntaxKind.StringKeyword, { kind: "global", name: "String" }],
+  [ts.SyntaxKind.NumberKeyword, { kind: "global", name: "Number" }],
+  [ts.SyntaxKind.BigIntKeyword, { kind: "global", name: "BigInt" }],
+  [ts.SyntaxKind.SymbolKeyword, { kind: "global", name: "Symbol" }],
+]);
+
+/** What the compiler's `serializeTypeNode` reads of a project: its checker and the null setting. */
+type MetadataContext = {
+  readonly checker: ts.TypeChecker;
+  /** Whether `null` and `undefined` stay in unions: `strictNullChecks` (else they are left out). */
+  readonly keepsNullish: boolean;
+  readonly refOf: (symbol: ts.Symbol) => SymbolRef | undefined;
+};
+
+function global(name: Extract<MetadataType, { kind: "global" }>["name"]): MetadataType {
+  return { kind: "global", name };
+}
+
+function sameMetadata(a: MetadataType, b: MetadataType): boolean {
+  switch (a.kind) {
+    case "global":
+      return b.kind === "global" && a.name === b.name;
+    case "undefined":
+      return b.kind === "undefined";
+    case "class":
+      return b.kind === "class" && a.name === b.name;
+    case "unresolved":
+      return b.kind === "unresolved" && a.name === b.name;
+    default: {
+      const unreachable: never = a;
+      return unreachable;
+    }
+  }
+}
+
+/** The compiler's `serializeTypeNode`, giving the constructor instead of an expression. */
+function serializedTypeNode(
+  context: MetadataContext,
+  given: ts.TypeNode | undefined,
+): MetadataType {
+  if (given === undefined) return OBJECT;
+  let node = given;
+  while (ts.isParenthesizedTypeNode(node)) node = node.type;
+  const keyword = KEYWORD_METADATA.get(node.kind);
+  if (keyword !== undefined) return keyword;
+  if (ts.isTypePredicateNode(node)) {
+    return node.assertsModifier === undefined ? global("Boolean") : UNDEFINED;
+  }
+  if (ts.isLiteralTypeNode(node)) return serializedLiteral(node.literal);
+  if (ts.isTypeReferenceNode(node)) return serializedReference(context, node.typeName);
+  if (ts.isUnionTypeNode(node)) return serializedMembers(context, node.types, false);
+  if (ts.isIntersectionTypeNode(node)) return serializedMembers(context, node.types, true);
+  if (ts.isConditionalTypeNode(node)) {
+    return serializedMembers(context, [node.trueType, node.falseType], false);
+  }
+  if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword) {
+    return serializedTypeNode(context, node.type);
+  }
+  return OBJECT;
+}
+
+function serializedLiteral(literal: ts.LiteralTypeNode["literal"]): MetadataType {
+  if (ts.isPrefixUnaryExpression(literal)) {
+    return ts.isBigIntLiteral(literal.operand) ? global("BigInt") : global("Number");
+  }
+  if (ts.isStringLiteral(literal) || ts.isNoSubstitutionTemplateLiteral(literal)) {
+    return global("String");
+  }
+  if (ts.isNumericLiteral(literal)) return global("Number");
+  if (ts.isBigIntLiteral(literal)) return global("BigInt");
+  if (literal.kind === ts.SyntaxKind.TrueKeyword || literal.kind === ts.SyntaxKind.FalseKeyword) {
+    return global("Boolean");
+  }
+  return UNDEFINED;
+}
+
+/** The compiler's `serializeUnionOrIntersectionConstituents`. */
+function serializedMembers(
+  context: MetadataContext,
+  types: readonly ts.TypeNode[],
+  isIntersection: boolean,
+): MetadataType {
+  let serialized: MetadataType | undefined;
+  for (const written of types) {
+    let member = written;
+    while (ts.isParenthesizedTypeNode(member)) member = member.type;
+    if (member.kind === ts.SyntaxKind.NeverKeyword) {
+      if (isIntersection) return UNDEFINED;
+      continue;
+    }
+    if (member.kind === ts.SyntaxKind.UnknownKeyword) {
+      if (!isIntersection) return OBJECT;
+      continue;
+    }
+    if (member.kind === ts.SyntaxKind.AnyKeyword) return OBJECT;
+    const nullish =
+      member.kind === ts.SyntaxKind.UndefinedKeyword ||
+      (ts.isLiteralTypeNode(member) && member.literal.kind === ts.SyntaxKind.NullKeyword);
+    if (nullish && !context.keepsNullish) continue;
+    const one = serializedTypeNode(context, member);
+    if (one.kind === "global" && one.name === "Object") return one;
+    if (serialized === undefined) serialized = one;
+    else if (!sameMetadata(serialized, one)) return OBJECT;
+  }
+  return serialized ?? UNDEFINED;
+}
+
+/** An import or export that brings only a type (`import type`, `import { type X }`). */
+function isTypeOnlyAlias(symbol: ts.Symbol): boolean {
+  const declarations = symbol.declarations ?? [];
+  return declarations.length > 0 && declarations.every(ts.isTypeOnlyImportOrExportDeclaration);
+}
+
+/** The compiler's `getTypeReferenceSerializationKind` and `serializeTypeReferenceNode`. */
+function serializedReference(context: MetadataContext, typeName: ts.EntityName): MetadataType {
+  const { checker } = context;
+  const name = typeName.getText();
+  const resolve = (symbol: ts.Symbol | undefined): ts.Symbol | undefined =>
+    symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias
+      ? checker.getAliasedSymbol(symbol)
+      : symbol;
+  // The name as a value (what the emitted code would reach at run time) and as a type.
+  const written = ts.isIdentifier(typeName)
+    ? checker.resolveName(typeName.text, typeName, ts.SymbolFlags.Value, false)
+    : checker.getSymbolAtLocation(typeName);
+  const valueSymbol =
+    written !== undefined && written.flags & (ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
+      ? written
+      : undefined;
+  const typeSymbol = resolve(checker.getSymbolAtLocation(typeName));
+  const value = resolve(valueSymbol);
+  const isTypeOnly = valueSymbol !== undefined && isTypeOnlyAlias(valueSymbol);
+  if (value !== undefined && value === typeSymbol) {
+    const promise = checker.resolveName("Promise", undefined, ts.SymbolFlags.Value, false);
+    if (promise !== undefined && value === promise) return global("Promise");
+    const constructorType = checker.getTypeOfSymbol(value);
+    if (constructorType.getConstructSignatures().length > 0) {
+      return isTypeOnly
+        ? global("Function")
+        : { kind: "class", name, symbol: context.refOf(value) };
+    }
+  }
+  // A name that does not resolve gives no symbol, or the checker's unknown symbol (no declarations).
+  if (typeSymbol === undefined || (typeSymbol.declarations ?? []).length === 0) {
+    return isTypeOnly ? OBJECT : { kind: "unresolved", name };
+  }
+  const type = checker.getDeclaredTypeOfSymbol(typeSymbol);
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return OBJECT;
+  const isKind = (flags: ts.TypeFlags, target: ts.Type): boolean =>
+    (type.flags & flags) !== 0 || checker.isTypeAssignableTo(type, target);
+  if (
+    isKind(ts.TypeFlags.Void, checker.getVoidType()) ||
+    isKind(ts.TypeFlags.Undefined, checker.getUndefinedType()) ||
+    isKind(ts.TypeFlags.Null, checker.getNullType()) ||
+    isKind(ts.TypeFlags.Never, checker.getNeverType())
+  ) {
+    return UNDEFINED;
+  }
+  if (isKind(ts.TypeFlags.BooleanLike, checker.getBooleanType())) return global("Boolean");
+  if (isKind(ts.TypeFlags.NumberLike, checker.getNumberType())) return global("Number");
+  if (isKind(ts.TypeFlags.BigIntLike, checker.getBigIntType())) return global("BigInt");
+  if (isKind(ts.TypeFlags.StringLike, checker.getStringType())) return global("String");
+  if (checker.isTupleType(type)) return global("Array");
+  if (isKind(ts.TypeFlags.ESSymbolLike, checker.getESSymbolType())) return global("Symbol");
+  if (type.flags & ts.TypeFlags.Object && type.getCallSignatures().length > 0) {
+    return global("Function");
+  }
+  if (checker.isArrayType(type)) return global("Array");
+  return OBJECT;
+}
+
+/** The type node TypeScript serializes for a parameter: a rest parameter's element type. */
+function metadataTypeNode(
+  node: ts.ParameterDeclaration | ts.PropertyDeclaration,
+): ts.TypeNode | undefined {
+  if (!ts.isParameter(node) || node.dotDotDotToken === undefined) return node.type;
+  const type = node.type;
+  if (type === undefined) return undefined;
+  if (ts.isArrayTypeNode(type)) return type.elementType;
+  if (ts.isTypeReferenceNode(type) && type.typeArguments?.length === 1) {
+    return type.typeArguments[0];
+  }
+  return undefined;
+}
+
+function decoratorMetadata(
+  options: ts.CompilerOptions,
+  context: Omit<MetadataContext, "keepsNullish">,
+  node: ts.ParameterDeclaration | ts.PropertyDeclaration,
+): DecoratorMetadata {
+  if (options.experimentalDecorators !== true || options.emitDecoratorMetadata !== true) {
+    return { kind: "not-emitted" };
+  }
+  const typeNode = metadataTypeNode(node);
+  return {
+    kind: "emitted",
+    type: serializedTypeNode({ ...context, keepsNullish: checksNulls(options) }, typeNode),
+    withoutNullish: serializedTypeNode({ ...context, keepsNullish: false }, typeNode),
+  };
+}
+
 export function createTypeQueries(
   program: ts.Program,
   own: ReadonlySet<string>,
@@ -4012,11 +4706,29 @@ export function createTypeQueries(
   packageOf: PackageOf,
   isEntry: IsPackageEntry,
   dependenciesOf: DependenciesOf,
+  /** Packages the config adds to the platform (`Config.platform`). */
+  platform: readonly string[] = [],
 ): TypeQueries {
+  const isPlatformFile = platformFiles(program, platform);
+  // Module names resolve as from the project's tsconfig (a file there need not exist).
+  const { configFilePath } = program.getCompilerOptions();
+  const resolveFrom = path.join(
+    typeof configFilePath === "string" ? path.dirname(configFilePath) : root,
+    "__stateward_types__.ts",
+  );
   // The only place in the codebase that reaches the type checker. Created on the first question:
   // a run whose results all come from the cache never builds one.
   let created: ts.TypeChecker | undefined;
   const typeChecker = (): ts.TypeChecker => (created ??= program.getTypeChecker());
+  const factNames = createFactNames(typeChecker, program, packageOf, resolveFrom, own);
+  const factModuleOf = createFactModules({
+    checker: typeChecker,
+    program,
+    names: factNames,
+    own,
+    isPlatformFile,
+    packageOf,
+  });
   const declarations = new Map<string, ts.Node>();
   const declaredTraits = new Map<string, boolean>();
   let anyMarker: boolean | undefined;
@@ -4066,7 +4778,7 @@ export function createTypeQueries(
           if (
             symbol !== undefined &&
             declarations.length > 0 &&
-            declarations.every((one) => isPlatformSourceFile(program, one.getSourceFile()))
+            declarations.every((one) => isPlatformFile(one.getSourceFile()))
           ) {
             found.add(symbol);
           }
@@ -4100,7 +4812,7 @@ export function createTypeQueries(
     if (
       symbol === undefined ||
       declarations.length === 0 ||
-      !declarations.every((one) => isPlatformSourceFile(program, one.getSourceFile())) ||
+      !declarations.every((one) => isPlatformFile(one.getSourceFile())) ||
       platformExtended().has(symbol)
     ) {
       return undefined;
@@ -4130,7 +4842,7 @@ export function createTypeQueries(
       );
     }
     if (declarations.some((one) => ts.isGetAccessor(one) || ts.isSetAccessor(one))) return false;
-    if (declarations.every((one) => isPlatformSourceFile(program, one.getSourceFile()))) {
+    if (declarations.every((one) => isPlatformFile(one.getSourceFile()))) {
       const owner = platformNameOf(receiver);
       return (
         owner !== undefined &&
@@ -4199,6 +4911,22 @@ export function createTypeQueries(
     },
     isOwnFile: (file) => own.has(toTypeScriptPath(file)),
     packageOf: (file) => packageOf(toTypeScriptPath(file)),
+    factTarget: (module, name) => factNames.target(module, name),
+    factNames: (module) => factNames.names(module),
+    factNameOf: (module, declaration) => factNames.nameOf(module, declaration),
+    factModuleOf,
+    exportedClassOf(module, name) {
+      const exported = factNames
+        .modulesNamed(module)
+        .flatMap((moduleSymbol) => typeChecker().getExportsOfModule(moduleSymbol))
+        .find((one) => one.getName() === name);
+      if (exported === undefined) return undefined;
+      const target =
+        exported.flags & ts.SymbolFlags.Alias ? typeChecker().getAliasedSymbol(exported) : exported;
+      const node = target.declarations?.find(ts.isClassLike);
+      if (node === undefined) return undefined;
+      return { file: node.getSourceFile().fileName, node };
+    },
     literalsOf(node) {
       const found = typeChecker().getTypeAtLocation(node);
       const type = found.isTypeParameter() ? typeChecker().getBaseConstraintOfType(found) : found;
@@ -4322,6 +5050,19 @@ export function createTypeQueries(
         })
       );
     },
+    expectsCallableReturn(node) {
+      const checker = typeChecker();
+      const type = checker.getContextualType(node);
+      if (type === undefined) return false;
+      return (type.isUnion() ? type.types : [type]).some((member) =>
+        member.getCallSignatures().some((signature) => {
+          const returned = checker.getReturnTypeOfSignature(signature);
+          return (returned.isUnion() ? returned.types : [returned]).some(
+            (part) => part.getCallSignatures().length > 0,
+          );
+        }),
+      );
+    },
     canBeUndefined(node) {
       const type = widened(typeChecker(), typeChecker().getTypeAtLocation(node));
       // An unconstrained type parameter can be anything, undefined included.
@@ -4332,6 +5073,15 @@ export function createTypeQueries(
       if (type === undefined) return true;
       const open = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Null;
       return (type.isUnion() ? type.types : [type]).some((member) => (member.flags & open) !== 0);
+    },
+    canBeFalse(node) {
+      const checker = typeChecker();
+      const type = widened(checker, checker.getTypeAtLocation(node));
+      if (type === undefined) return true;
+      const open = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+      return (type.isUnion() ? type.types : [type]).some(
+        (member) => (member.flags & open) !== 0 || member === checker.getFalseType(),
+      );
     },
     parameterIsNever(call, argumentIndex) {
       const declaration = typeChecker().getResolvedSignature(call)?.declaration;
@@ -4385,6 +5135,9 @@ export function createTypeQueries(
       const type = checker.getContextualType(node);
       return type === undefined ? [] : guaranteesOfType(checker, type);
     },
+    markerValuesOf(node, property) {
+      return markerValuesOfType(typeChecker(), typeChecker().getTypeAtLocation(node), property);
+    },
     guaranteeValuesOf(target, name, contextual = false) {
       const checker = typeChecker();
       if ("kind" in target) {
@@ -4392,11 +5145,15 @@ export function createTypeQueries(
           contextual && ts.isExpression(target)
             ? checker.getContextualType(target)
             : checker.getTypeAtLocation(target);
-        return type === undefined ? undefined : guaranteeValuesOfType(checker, type, name);
+        return type === undefined
+          ? undefined
+          : markerValuesOfType(checker, type, `${GUARANTEE_PREFIX}${name}`);
       }
       const declaration = declarations.get(target.id);
       const type = declaration === undefined ? undefined : declaredTypeOf(checker, declaration);
-      return type === undefined ? undefined : guaranteeValuesOfType(checker, type, name);
+      return type === undefined
+        ? undefined
+        : markerValuesOfType(checker, type, `${GUARANTEE_PREFIX}${name}`);
     },
     heldAliasesOf(node, contextual = false) {
       const checker = typeChecker();
@@ -4608,6 +5365,41 @@ export function createTypeQueries(
         typeChecker().getNonNullableType(typeChecker().getTypeAtLocation(to)),
       );
     },
+    valueAssignableTo(output, orUndefined, target) {
+      const checker = typeChecker();
+      const to = checker.getTypeAtLocation(target);
+      if (orUndefined && !checker.isTypeAssignableTo(checker.getUndefinedType(), to)) return false;
+      if (output === "array") {
+        const members = to.isUnion() ? to.types : [to];
+        const open = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive;
+        return members.some((one) => (one.flags & open) !== 0 || checker.isArrayLikeType(one));
+      }
+      // An output that still holds a type parameter (`T[]`, `Promise<T>`) says nothing certain
+      // about the value until its arguments are known.
+      if (typeof output !== "string" && holdsTypeParameter(checker, output)) return undefined;
+      const declared = typeof output === "string" ? undefined : checker.getTypeFromTypeNode(output);
+      const from =
+        declared !== undefined
+          ? (checker.getAwaitedType(declared) ?? declared)
+          : output === "string"
+            ? checker.getStringType()
+            : output === "number"
+              ? checker.getNumberType()
+              : checker.getBooleanType();
+      if (from.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
+      if (checker.isTypeAssignableTo(from, to)) return true;
+      // A brand (`string & { __brand: "Uuid" }`) adds no runtime value: the developer states that
+      // the value was checked, so the type it brands counts.
+      return (to.isUnion() ? to.types : [to]).some((member) => {
+        if (!member.isIntersection()) return false;
+        const plain = member.types.filter((one) => (one.flags & ts.TypeFlags.Object) === 0);
+        return (
+          plain.length > 0 &&
+          plain.length < member.types.length &&
+          plain.every((one) => checker.isTypeAssignableTo(from, one))
+        );
+      });
+    },
     parameterIsReadonly(call, argumentIndex) {
       // After a spread argument the indexes no longer line up with the parameters.
       if (call.arguments.slice(0, argumentIndex + 1).some(ts.isSpreadElement)) return false;
@@ -4685,6 +5477,25 @@ export function createTypeQueries(
     },
     arrayElementsOf(node) {
       return arrayElements(typeChecker().getTypeAtLocation(node));
+    },
+    arrayCanBeEmpty(node) {
+      const checker = typeChecker();
+      const members = definedMembers(checker, checker.getTypeAtLocation(node));
+      if (members === undefined) return undefined;
+      let empty = false;
+      for (const member of members) {
+        if (checker.isTupleType(member) && isTypeReference(member)) {
+          const target = member.target;
+          const required =
+            "minLength" in target && typeof target.minLength === "number" ? target.minLength : 0;
+          if (required === 0) empty = true;
+          continue;
+        }
+        const name = platformNameOfType(member);
+        if (name !== "Array" && name !== "ReadonlyArray") return undefined;
+        empty = true;
+      }
+      return empty;
     },
     readIsPlain(node) {
       const checker = typeChecker();
@@ -4765,9 +5576,22 @@ export function createTypeQueries(
         found.flags & ts.SymbolFlags.Alias ? typeChecker().getAliasedSymbol(found) : found;
       const declarations = symbol.declarations ?? [];
       return (
-        declarations.length > 0 &&
-        declarations.every((one) => isPlatformSourceFile(program, one.getSourceFile()))
+        declarations.length > 0 && declarations.every((one) => isPlatformFile(one.getSourceFile()))
       );
+    },
+    globalPackagesOf(node) {
+      const found = typeChecker().getSymbolAtLocation(node);
+      if (found === undefined || found.flags & ts.SymbolFlags.Alias) return [];
+      const declarations = found.declarations ?? [];
+      if (!declarations.every(isGlobalDeclaration)) return [];
+      const packages = new Set<string>();
+      for (const one of declarations) {
+        const file = one.getSourceFile();
+        if (isPlatformFile(file)) continue;
+        const name = packageOf(toTypeScriptPath(file.fileName));
+        if (name !== undefined) packages.add(name);
+      }
+      return [...packages].sort();
     },
     isPlainClass(node) {
       const checker = typeChecker();
@@ -4866,6 +5690,70 @@ export function createTypeQueries(
       const to = body.getStart(sourceFile);
       return starts.some((start) => start >= from && start < to);
     },
+    genericBaseOf(node, pkg, names) {
+      const checker = typeChecker();
+      const inPackage = (symbol: ts.Symbol): boolean =>
+        (symbol.declarations ?? []).some(
+          (declaration) =>
+            packageOf(toTypeScriptPath(declaration.getSourceFile().fileName)) === pkg,
+        );
+      return genericBaseOfType(checker, checker.getTypeAtLocation(node), inPackage, names);
+    },
+    isOrExtends(node, classes) {
+      return isOrExtendsType(typeChecker(), typeChecker().getTypeAtLocation(node), classes);
+    },
+    instanceClassesOf(node, depth) {
+      return instanceClassesOfType(typeChecker(), typeChecker().getTypeAtLocation(node), depth);
+    },
+    propertyTypesOf(node) {
+      const checker = typeChecker();
+      const type = widened(checker, checker.getTypeAtLocation(node));
+      if (type === undefined || !(type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection))) {
+        return undefined;
+      }
+      return checker
+        .getPropertiesOfType(type)
+        .map((property) => {
+          const own = checker.getTypeOfSymbol(property);
+          const members = own.isUnion() ? own.types : [own];
+          return {
+            name: property.getName(),
+            text: checker.typeToString(own).replace(/\s+/g, " ").trim(),
+            optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
+            open: (own.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0,
+            platform: platformNameOf(own) ?? null,
+            nullish: members.some(
+              (one) => (one.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0,
+            ),
+          };
+        })
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    },
+    parameterTakesUnknown(call, argumentIndex) {
+      return takesUnknown(typeChecker(), call, argumentIndex);
+    },
+    typeShapeOf(node, from) {
+      const checker = typeChecker();
+      const type =
+        from === "type"
+          ? ts.isTypeNode(node)
+            ? checker.getTypeFromTypeNode(node)
+            : checker.getTypeAtLocation(node)
+          : ts.isExpression(node)
+            ? checker.getContextualType(node)
+            : undefined;
+      return type === undefined ? undefined : typeShape(isPlatformFile, checker, type, []);
+    },
+    metadataTypeOf(node) {
+      return decoratorMetadata(
+        program.getCompilerOptions(),
+        {
+          checker: typeChecker(),
+          refOf: (symbol) => refOfSymbol(symbol),
+        },
+        node,
+      );
+    },
     narrowedBy(reference, test) {
       return narrowedMembers(program, typeChecker(), reference, test);
     },
@@ -4877,14 +5765,50 @@ export function createTypeQueries(
     isErrorType(node) {
       return isErrorTypeOf(typeChecker().getTypeAtLocation(node));
     },
+    hasNoType(node) {
+      return (typeChecker().getTypeAtLocation(node).flags & ts.TypeFlags.Any) !== 0;
+    },
+    isOpenType(node) {
+      const checker = typeChecker();
+      const type = ts.isTypeNode(node)
+        ? checker.getTypeFromTypeNode(node)
+        : checker.getTypeAtLocation(node);
+      return (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+    },
+    builtinTypeOf(node, read) {
+      const checker = typeChecker();
+      const type = ts.isTypeNode(node)
+        ? checker.getTypeFromTypeNode(node)
+        : checker.getTypeAtLocation(node);
+      return builtinOf(read === "awaited" ? (checker.getAwaitedType(type) ?? type) : type);
+    },
     isPromiseLike(node) {
       return isPromiseType(typeChecker(), typeChecker().getTypeAtLocation(node));
+    },
+    methodReturnsPromiseLike(node, name) {
+      const checker = typeChecker();
+      const property = checker.getTypeAtLocation(node).getProperty(name);
+      if (property === undefined) return false;
+      const signatures = checker.getTypeOfSymbol(property).getCallSignatures();
+      return (
+        signatures.length > 0 &&
+        signatures.every((signature) =>
+          isPromiseType(checker, checker.getReturnTypeOfSignature(signature)),
+        )
+      );
     },
     returnsPromiseLike(fn) {
       const signature = typeChecker().getSignatureFromDeclaration(fn);
       return (
         signature !== undefined &&
         isPromiseType(typeChecker(), typeChecker().getReturnTypeOfSignature(signature))
+      );
+    },
+    mayReturnPromise(fn) {
+      const signature = typeChecker().getSignatureFromDeclaration(fn);
+      return (
+        signature === undefined ||
+        mayBePromiseType(typeChecker(), typeChecker().getReturnTypeOfSignature(signature))
       );
     },
     hasDefinedProperty(node, name) {
@@ -5006,11 +5930,13 @@ export function createBackend({
     parsed: ts.ParsedCommandLine;
     own: readonly string[];
     shared: ReadonlySet<string>;
+    /** The test-runner configs, absolute, whose test files could not be read (`test-runner.ts`). */
+    unreadTestConfigs: readonly string[];
   };
 
   /** The program of one project, built now, as a unit; recorded for the next run when it can be. */
   const buildUnit = (
-    { tsconfigPath, parsed, own, shared }: Project,
+    { tsconfigPath, parsed, own, shared, unreadTestConfigs }: Project,
     claimed: ReadonlySet<string>,
     overlays: ReadonlyMap<string, string>,
     trustCache: boolean,
@@ -5050,6 +5976,21 @@ export function createBackend({
     let fingerprints: ReadonlyMap<string, string> | undefined;
     /** The text hashes of read files asked for, kept in the record so a replayed program answers them. */
     const readPrints: Record<string, string> = {};
+    /** What the config's facts keys resolve to, by digest, kept in the record the same way. */
+    const factChecks: Record<string, string> = {};
+    let imports: readonly string[] | undefined;
+    /** The package modules the own files import (`importedModules`), sorted. */
+    const importsOf = (): readonly string[] => {
+      if (imports !== undefined) return imports;
+      const all = new Set<string>();
+      for (const file of files) {
+        const sourceFile = program.getSourceFile(file);
+        if (sourceFile === undefined) continue;
+        for (const name of importedModules(sourceFile, parsed.options)) all.add(name);
+      }
+      imports = [...all].sort();
+      return imports;
+    };
     const fingerprintsOf = (): ReadonlyMap<string, string> => {
       if (fingerprints !== undefined) return fingerprints;
       fingerprints = computeFingerprints(
@@ -5068,6 +6009,8 @@ export function createBackend({
           files,
           fingerprints: Object.fromEntries(files.map((file) => [file, known.get(file) ?? ""])),
           reads: readPrints,
+          imports: importsOf(),
+          facts: factChecks,
         });
         cache.changed = true;
       }
@@ -5075,7 +6018,15 @@ export function createBackend({
     };
     /** What each file's rules were handed, by file: read ids, with the file each one is in. */
     const reads = new Map<string, Map<string, string>>();
-    const types = createTypeQueries(program, claimed, cwd, packageOf, isEntry, dependenciesOf);
+    const types = createTypeQueries(
+      program,
+      claimed,
+      cwd,
+      packageOf,
+      isEntry,
+      dependenciesOf,
+      config.platform,
+    );
     const idFileName = idFileNames(cwd);
     const fileId = (fileName: string): string => `${idFileName(fileName)}#`;
     /** The read id of a declaration handed out: its own id when that finds it again, else its file's. */
@@ -5140,7 +6091,14 @@ export function createBackend({
       syntaxError: (file) => firstSyntaxError(program, file),
       unresolvedImports: (file) => unresolvedImportsOf(program, file),
       strictNullChecks: checksNulls(parsed.options),
+      unreadTestConfigs,
       typesResolve: typesResolver(tsconfigPath, parsed.options),
+      factKeys: (facts) => {
+        const checks = checkFactKeys(facts, types);
+        factChecks[factKeysDigest(facts)] = JSON.stringify(checks);
+        return checks;
+      },
+      importsModule: (module) => importsModuleIn(importsOf(), module),
       bind: () => {
         program.getTypeChecker();
       },
@@ -5185,7 +6143,19 @@ export function createBackend({
       syntaxError: (file) => real().syntaxError(file),
       unresolvedImports: (file) => real().unresolvedImports(file),
       strictNullChecks: checksNulls(project.parsed.options),
+      unreadTestConfigs: project.unreadTestConfigs,
       typesResolve: typesResolver(project.tsconfigPath, project.parsed.options),
+      factKeys: (facts) => {
+        const digest = factKeysDigest(facts);
+        const kept = record.facts[digest];
+        const known = kept === undefined ? undefined : readFactKeyChecks(kept);
+        if (known !== undefined) return known;
+        const checks = real().factKeys(facts);
+        record.facts[digest] = JSON.stringify(checks);
+        if (cache !== undefined) cache.changed = true;
+        return checks;
+      },
+      importsModule: (module) => importsModuleIn(record.imports, module),
       bind: () => {
         real().bind();
       },
@@ -5235,10 +6205,14 @@ export function createBackend({
     const claimed = new Set<string>();
     const collected = collectConfigs(roots);
     const shared = collected.length > 1 ? listedTwice(collected) : new Set<string>();
-    const projects = collected.map(({ path: tsconfigPath, parsed }) => {
-      const own = ownFileNames(parsed, config, cwd, claimed);
+    const projects = collected.map(({ path: tsconfigPath, parsed }): Project => {
+      // The test runner's own test files join the default `exclude`, unless the config replaced it.
+      const tests = config.replacesDefaultExclude
+        ? { matches: () => false, unread: [] }
+        : testRunnerFiles([path.dirname(tsconfigPath), config.configDir]);
+      const own = ownFileNames(parsed, config, cwd, claimed, tests.matches);
       for (const file of own) claimed.add(file);
-      return { tsconfigPath, parsed, own, shared };
+      return { tsconfigPath, parsed, own, shared, unreadTestConfigs: tests.unread };
     });
     if (claimed.size === 0) throw new NothingToCheckError(named);
     last = { projects, claimed };
@@ -5256,17 +6230,6 @@ export function createBackend({
   };
 }
 
-// ---- package sources ----------------------------------------
-
-function isSymbol(value: unknown): value is ts.Symbol {
-  return typeof value === "object" && value !== null && "flags" in value && "escapedName" in value;
-}
-
-/**
- * The module symbol of a file: the checker answers for an ES module; a CommonJS file (`exports.x
- * = …`) has one only on the file itself, which TypeScript keeps without a public type, so it is
- * read through reflection and checked at run time.
- */
 /** The type alias a module exports under `name`, aliases resolved; undefined when it exports none. */
 function exportedAlias(
   checker: ts.TypeChecker,
@@ -5323,6 +6286,32 @@ function relativeSpecifier(program: ts.Program, importer: ts.SourceFile, file: s
   }
 }
 
+// ---- facts keys ---------------------------------------------------------------------------------
+
+/**
+ * The names a `facts` key is written in, resolved by the type checker (0041): a module as the
+ * project would import it, then a dotted path through its exports and their members
+ * (`"typeorm": { "Repository.find": … }`). A key names the declarations of the symbol it resolves
+ * to, so it does not depend on how the module's declarations are written: two module names that
+ * resolve to one symbol (an alias module that re-exports another) name the same declarations.
+ */
+
+/** How deep `names` lists a module's paths (`Repository.find` is two). */
+const LISTED_DEPTH = 2;
+/** At most this many paths are listed per module. */
+const MAX_LISTED = 50_000;
+/** How many `export =` a module is followed through. */
+const MAX_EXPORT_EQUALS = 4;
+
+function isSymbol(value: unknown): value is ts.Symbol {
+  return typeof value === "object" && value !== null && "flags" in value && "escapedName" in value;
+}
+
+/**
+ * The module symbol of a file: the checker answers for an ES module; a CommonJS file (`exports.x
+ * = …`) has one only on the file itself, which TypeScript keeps without a public type, so it is
+ * read through reflection and checked at run time.
+ */
 function moduleSymbolOf(checker: ts.TypeChecker, sourceFile: ts.SourceFile): ts.Symbol | undefined {
   const found = checker.getSymbolAtLocation(sourceFile);
   if (found !== undefined) return found;
@@ -5330,150 +6319,555 @@ function moduleSymbolOf(checker: ts.TypeChecker, sourceFile: ts.SourceFile): ts.
   return isSymbol(own) ? own : undefined;
 }
 
-/**
- * A package's own JavaScript, read as the project's own code is (the fourth source of library facts): a small program over the files one entry reaches by relative imports and requires, never
- * into other packages, with TypeScript's ES2022 library for the platform's globals. Plugins
- * summarize its files with the same code as the project's, through these `TypeQueries`.
- */
-export type PackageSource = {
-  /** The package's files the program loaded, absolute, sorted: the entry and what it reaches. */
-  readonly files: readonly string[];
-  sourceFile(file: string): ts.SourceFile | undefined;
-  /** Own files are the package's loaded files; qualified ids are relative to the package root. */
-  readonly types: TypeQueries;
+type FactNames = {
   /**
-   * The declaration a module exports under `path` (`["remote"]`, `["Client", "get"]`): an ES
-   * export, a CommonJS `exports.x = …` or `module.exports = { x }`, or `module.exports = fn` for
-   * `["default"]` or its own name. Undefined when the module does not export it.
+   * The modules a key's module name resolves to for the project: each file its own files' imports
+   * of it resolve to, in each importing file's mode, and each file it resolves to from the project's
+   * folder in either mode (a package with `index.d.ts` and `index.d.cts` gives both).
    */
-  exported(file: string, path: readonly string[]): SymbolRef | undefined;
+  modulesNamed(module: string): readonly ts.Symbol[];
+  target(module: string, name: string): FactTarget;
+  names(module: string): readonly string[];
+  nameOf(module: string, declaration: ts.Node): string | undefined;
 };
 
-const PACKAGE_JAVASCRIPT = /\.(?:js|mjs|cjs)$/;
+function createFactNames(
+  checker: () => ts.TypeChecker,
+  program: ts.Program,
+  /** The package of a file (`TypeQueries.packageOf`). */
+  packageOf: PackageOf,
+  /** A file in the project's folder that module names are resolved from (it need not exist). */
+  resolveFrom: string,
+  /** The project's own files. */
+  own: ReadonlySet<string>,
+): FactNames {
+  let ambient: Map<string, ts.Symbol> | undefined;
+  let imported: Map<string, ts.Symbol[]> | undefined;
+  const modules = new Map<string, readonly ts.Symbol[]>();
+  const children = new Map<ts.Symbol, ReadonlyMap<string, readonly ts.Symbol[]>>();
+  const targets = new Map<string, FactTarget>();
+  const listed = new Map<string, ReadonlyMap<string, readonly ts.Symbol[]>>();
 
-const PACKAGE_OPTIONS: ts.CompilerOptions = {
-  allowJs: true,
-  checkJs: false,
-  noEmit: true,
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.Preserve,
-  moduleResolution: ts.ModuleResolutionKind.Bundler,
-  lib: ["lib.es2022.d.ts"],
-  types: [],
-  skipLibCheck: true,
-};
+  const resolved = (symbol: ts.Symbol): ts.Symbol =>
+    symbol.flags & ts.SymbolFlags.Alias ? checker().getAliasedSymbol(symbol) : symbol;
 
-function isRelativeSpecifier(specifier: string): boolean {
-  return specifier.startsWith("./") || specifier.startsWith("../");
-}
+  /** Whether a value can be called: a function, a class, or a value whose type has a signature. */
+  const isCallable = (symbol: ts.Symbol): boolean =>
+    (symbol.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Class)) !== 0 ||
+    checker().getTypeOfSymbol(symbol).getCallSignatures().length > 0;
 
-/**
- * Opens the package at `root` from `entry` (a JavaScript file in it). Its files are parsed with
- * the library files' cache, so a later package or project shares TypeScript's lib files.
- */
-export function openPackageSource(root: string, entry: string): PackageSource {
-  const packageRoot = toTypeScriptPath(root);
-  const inPackage = (file: string): boolean =>
-    file.startsWith(`${packageRoot}/`) &&
-    !file.slice(packageRoot.length).includes("/node_modules/");
-  const base = hostWithOverlays(
-    PACKAGE_OPTIONS,
-    new Map(),
-    new Map(),
-    false,
-    false,
-    isTypeScriptLib,
-  );
-  const host: ts.CompilerHost = {
-    ...base,
-    // Relative specifiers inside the package only: another package is not followed (its calls
-    // stay unknown), and nothing here is an "external library" TypeScript would skip.
-    resolveModuleNameLiterals: (literals, containingFile) =>
-      literals.map((literal): ts.ResolvedModuleWithFailedLookupLocations => {
-        if (!isRelativeSpecifier(literal.text)) return { resolvedModule: undefined };
-        const found = ts.resolveModuleName(literal.text, containingFile, PACKAGE_OPTIONS, base);
-        const resolved = found.resolvedModule;
+  /** The modules `declare module "x"` declares, by the name it is written with. */
+  const ambientModules = (): ReadonlyMap<string, ts.Symbol> => {
+    if (ambient !== undefined) return ambient;
+    ambient = new Map();
+    for (const symbol of checker().getAmbientModules()) {
+      for (const declaration of symbol.declarations ?? []) {
         if (
-          resolved === undefined ||
-          !PACKAGE_JAVASCRIPT.test(resolved.resolvedFileName) ||
-          !inPackage(toTypeScriptPath(resolved.resolvedFileName))
+          ts.isModuleDeclaration(declaration) &&
+          ts.isStringLiteral(declaration.name) &&
+          !ambient.has(declaration.name.text)
         ) {
-          return { resolvedModule: undefined };
+          ambient.set(declaration.name.text, symbol);
         }
-        return { resolvedModule: { ...resolved, isExternalLibraryImport: false } };
-      }),
-  };
-  const program = ts.createProgram({
-    rootNames: [toTypeScriptPath(entry)],
-    options: PACKAGE_OPTIONS,
-    host,
-  });
-  const files = program
-    .getSourceFiles()
-    .map((file) => file.fileName)
-    .filter((file) => inPackage(file) && PACKAGE_JAVASCRIPT.test(file))
-    .sort();
-  const own = new Set(files);
-  const types = createTypeQueries(
-    program,
-    own,
-    packageRoot,
-    packageNames(host),
-    packageEntries(host),
-    packageDependencies(host),
-  );
-  // Plugins walk the nodes with parents: the binder sets them.
-  const checker = program.getTypeChecker();
-  const idFileName = idFileNames(packageRoot);
-
-  const refOf = (symbol: ts.Symbol): SymbolRef | undefined => {
-    const resolved =
-      symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-    const declaration = resolved.valueDeclaration ?? resolved.declarations?.[0];
-    if (declaration === undefined) return undefined;
-    const file = declaration.getSourceFile().fileName;
-    return { id: `${idFileName(file)}#${declarationPath(declaration)}`, name: resolved.getName() };
+      }
+    }
+    return ambient;
   };
 
-  const member = (symbol: ts.Symbol, name: string): ts.Symbol | undefined => {
-    const resolved =
-      symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-    const escaped = ts.escapeLeadingUnderscores(name);
+  /**
+   * The module symbols the own files' imports and re-exports reach, by the name they write: the
+   * checker resolves each in its file's own mode, as the project's imports resolve.
+   */
+  const importedModules = (): ReadonlyMap<string, readonly ts.Symbol[]> => {
+    if (imported !== undefined) return imported;
+    imported = new Map();
+    for (const file of program.getSourceFiles()) {
+      if (!own.has(file.fileName)) continue;
+      for (const specifier of specifiersOf(file)) {
+        const found = checker().getSymbolAtLocation(specifier);
+        if (found === undefined) continue;
+        const list = imported.get(specifier.text) ?? [];
+        if (!list.includes(found)) list.push(found);
+        imported.set(specifier.text, list);
+      }
+    }
+    return imported;
+  };
+
+  /** The module symbol of the file `module` resolves to from the project's folder in `mode`. */
+  const resolvedIn = (module: string, mode: ts.ResolutionMode): ts.Symbol | undefined => {
+    const file = ts.resolveModuleName(
+      module,
+      resolveFrom,
+      program.getCompilerOptions(),
+      ts.sys,
+      undefined,
+      undefined,
+      mode,
+    ).resolvedModule?.resolvedFileName;
+    const sourceFile = file === undefined ? undefined : program.getSourceFile(file);
+    return sourceFile === undefined ? undefined : moduleSymbolOf(checker(), sourceFile);
+  };
+
+  const modulesNamed = (module: string): readonly ts.Symbol[] => {
+    const known = modules.get(module);
+    if (known !== undefined) return known;
+    // As TypeScript resolves an import: a module `declare module` declares, else the files the
+    // project's imports of it reach, and those it resolves to in either mode.
+    const declared = ambientModules().get(module);
+    const found =
+      declared !== undefined
+        ? [declared]
+        : [
+            ...new Set(
+              [
+                ...(importedModules().get(module) ?? []),
+                resolvedIn(module, ts.ModuleKind.ESNext),
+                resolvedIn(module, ts.ModuleKind.CommonJS),
+              ].flatMap((one) => (one === undefined ? [] : [resolved(one)])),
+            ),
+          ];
+    modules.set(module, found);
+    return found;
+  };
+
+  /**
+   * The names one step below a symbol: a module's exports (with what its `export =` gives), a
+   * class's or interface's members, and the properties of a value's type (`const path:
+   * PlatformPath` gives `join`).
+   */
+  const childrenOf = (symbol: ts.Symbol, depth = 0): ReadonlyMap<string, readonly ts.Symbol[]> => {
+    const target = resolved(symbol);
+    const known = children.get(target);
+    if (known !== undefined) return known;
+    const found = new Map<string, ts.Symbol[]>();
+    const add = (name: string, one: ts.Symbol): void => {
+      if (one.escapedName === ts.InternalSymbolName.ExportEquals) return;
+      const list = found.get(name) ?? [];
+      if (!list.includes(one)) list.push(one);
+      found.set(name, list);
+    };
+    const flags = target.flags;
+    if (flags & ts.SymbolFlags.Module) {
+      for (const one of checker().getExportsOfModule(target)) add(one.getName(), one);
+      const whole = target.exports?.get(ts.InternalSymbolName.ExportEquals);
+      if (whole !== undefined && depth < MAX_EXPORT_EQUALS) {
+        for (const [name, list] of childrenOf(whole, depth + 1)) {
+          for (const one of list) add(name, one);
+        }
+        // A module whose value is itself callable (`export =` of a function or a class) is
+        // named by `default`, the name a default import gives it.
+        const value = resolved(whole);
+        if (!found.has("default") && isCallable(value)) add("default", value);
+      }
+    }
+    if (flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias)) {
+      for (const one of checker().getDeclaredTypeOfSymbol(target).getProperties()) {
+        add(one.getName(), one);
+      }
+    }
+    if (
+      flags &
+      (ts.SymbolFlags.Variable |
+        ts.SymbolFlags.Property |
+        ts.SymbolFlags.Accessor |
+        ts.SymbolFlags.Function |
+        ts.SymbolFlags.Class)
+    ) {
+      for (const one of checker().getTypeOfSymbol(target).getProperties()) {
+        add(one.getName(), one);
+      }
+    }
+    children.set(target, found);
+    return found;
+  };
+
+  const declarationsOf = (symbols: readonly ts.Symbol[]): Set<ts.Node> =>
+    new Set(symbols.flatMap((one) => resolved(one).declarations ?? []));
+
+  /**
+   * The declarations a class or a value is known by as a receiver: its own (a class, an interface,
+   * an alias), and for a value (`export const client: Client`) those of its type.
+   */
+  const ownerDeclarationsOf = (symbol: ts.Symbol): ts.Node[] => {
+    const target = resolved(symbol);
+    const own = target.declarations ?? [];
+    if ((target.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property)) === 0) return own;
+    const typed = checker().getTypeOfSymbol(target).getSymbol();
+    return [...own, ...(typed?.declarations ?? [])];
+  };
+
+  /** Whether a member's declaration is written in one of `owners` (`class Store { save(): void }`). */
+  const declaredIn = (declaration: ts.Node, owners: ReadonlySet<ts.Node>): boolean => {
+    const container = declaration.parent;
     return (
-      resolved.members?.get(escaped) ??
-      resolved.exports?.get(escaped) ??
-      checker.getTypeOfSymbol(resolved).getProperty(name)
+      owners.has(container) || (ts.isTypeLiteralNode(container) && owners.has(container.parent))
     );
   };
 
-  return {
-    files,
-    sourceFile: (file) => program.getSourceFile(toTypeScriptPath(file)),
-    types,
-    exported(file, names) {
-      const sourceFile = program.getSourceFile(toTypeScriptPath(file));
-      const moduleSymbol =
-        sourceFile === undefined ? undefined : moduleSymbolOf(checker, sourceFile);
-      const [first, ...rest] = names;
-      if (moduleSymbol === undefined || first === undefined) return undefined;
-      let symbol = checker.getExportsOfModule(moduleSymbol).find((one) => one.getName() === first);
-      if (symbol === undefined) {
-        // `module.exports = fn`: the module is the function.
-        const assigned = moduleSymbol.exports?.get(ts.InternalSymbolName.ExportEquals);
-        const whole =
-          assigned === undefined || !(assigned.flags & ts.SymbolFlags.Alias)
-            ? assigned
-            : checker.getAliasedSymbol(assigned);
-        if (whole !== undefined && (first === "default" || whole.getName() === first)) {
-          symbol = whole;
+  /**
+   * The members one step below `owners` (`"Store.*"`): each member written in an owner is stated
+   * on any call; a member an owner inherits (`find` of its `Base`) only through a receiver that is
+   * the owner, or extends it. `keep` leaves members out (a package line keeps its own package's).
+   */
+  const membersOf = (
+    owners: readonly ts.Symbol[],
+    declarations: Set<ts.Node>,
+    throughReceiver: Map<ts.Node, Set<ts.Node>>,
+    keep: (declaration: ts.Node) => boolean,
+  ): void => {
+    for (const owner of owners) {
+      const ownerDeclarations = new Set(ownerDeclarationsOf(owner));
+      for (const member of [...childrenOf(owner).values()].flat()) {
+        for (const declaration of resolved(member).declarations ?? []) {
+          if (!keep(declaration)) continue;
+          if (declaredIn(declaration, ownerDeclarations)) {
+            declarations.add(declaration);
+            continue;
+          }
+          const classes = throughReceiver.get(declaration) ?? new Set<ts.Node>();
+          for (const one of ownerDeclarations) classes.add(one);
+          throughReceiver.set(declaration, classes);
         }
       }
-      for (const name of rest) {
-        if (symbol === undefined) return undefined;
-        symbol = member(symbol, name);
+    }
+  };
+
+  /** The target: a declaration stated on any call needs no receiver as well. */
+  const foundTarget = (
+    declarations: Set<ts.Node>,
+    throughReceiver: Map<ts.Node, Set<ts.Node>>,
+  ): FactTarget => {
+    for (const declaration of declarations) throughReceiver.delete(declaration);
+    return { kind: "found", declarations, throughReceiver };
+  };
+
+  /** `"Store.*"`: the methods and properties of the class, the inherited ones by their receiver. */
+  const classTarget = (owners: readonly ts.Symbol[]): FactTarget => {
+    const declarations = new Set<ts.Node>();
+    const throughReceiver = new Map<ts.Node, Set<ts.Node>>();
+    membersOf(owners, declarations, throughReceiver, () => true);
+    return foundTarget(declarations, throughReceiver);
+  };
+
+  /**
+   * `"*"`: what the module exports, and the members of what it exports that its own package
+   * declares; a member of another package (`on` of an `EventEmitter` a class extends) is never
+   * stated by it.
+   */
+  const packageTarget = (moduleSymbols: readonly ts.Symbol[]): FactTarget => {
+    const packages = new Set(
+      moduleSymbols.flatMap((one) =>
+        (resolved(one).declarations ?? []).map((declaration) =>
+          packageOf(toTypeScriptPath(declaration.getSourceFile().fileName)),
+        ),
+      ),
+    );
+    const exported = moduleSymbols.flatMap((one) => [...childrenOf(one).values()].flat());
+    const declarations = declarationsOf(exported);
+    const throughReceiver = new Map<ts.Node, Set<ts.Node>>();
+    membersOf(exported, declarations, throughReceiver, (declaration) =>
+      packages.has(packageOf(toTypeScriptPath(declaration.getSourceFile().fileName))),
+    );
+    return foundTarget(declarations, throughReceiver);
+  };
+
+  const target = (module: string, name: string): FactTarget => {
+    const key = `${module}\u0000${name}`;
+    const known = targets.get(key);
+    if (known !== undefined) return known;
+    const moduleSymbols = modulesNamed(module);
+    let found: FactTarget;
+    if (moduleSymbols.length === 0) {
+      found = { kind: "no-module" };
+    } else {
+      const grain = factGrainOf(name);
+      // A grain names the members one step below what its path reaches: a class's methods and
+      // properties (with the inherited ones its type has), or the module's exports and theirs.
+      const path = grain.kind === "function" ? name : grain.kind === "class" ? grain.owner : "";
+      let current: readonly ts.Symbol[] = moduleSymbols;
+      for (const part of path === "" ? [] : path.split(".")) {
+        const next = [...new Set(current.flatMap((one) => childrenOf(one).get(part) ?? []))];
+        current = next;
+        if (next.length === 0) break;
       }
-      return symbol === undefined ? undefined : refOf(symbol);
-    },
+      found =
+        current.length === 0
+          ? { kind: "no-name" }
+          : grain.kind === "function"
+            ? { kind: "found", declarations: declarationsOf(current), throughReceiver: new Map() }
+            : grain.kind === "class"
+              ? classTarget(current)
+              : packageTarget(moduleSymbols);
+    }
+    targets.set(key, found);
+    return found;
+  };
+
+  /** The paths of a module up to `LISTED_DEPTH`, shortest first, each with its symbols. */
+  const listedOf = (module: string): ReadonlyMap<string, readonly ts.Symbol[]> => {
+    const known = listed.get(module);
+    if (known !== undefined) return known;
+    const found = new Map<string, readonly ts.Symbol[]>();
+    let level: [string, readonly ts.Symbol[]][] = modulesNamed(module).flatMap((one) => [
+      ...childrenOf(one),
+    ]);
+    for (let depth = 1; depth <= LISTED_DEPTH && level.length > 0; depth++) {
+      const next: [string, readonly ts.Symbol[]][] = [];
+      for (const [name, symbols] of level) {
+        if (found.size >= MAX_LISTED) break;
+        found.set(name, symbols);
+        if (depth === LISTED_DEPTH) continue;
+        for (const symbol of symbols) {
+          for (const [child, list] of childrenOf(symbol)) next.push([`${name}.${child}`, list]);
+        }
+      }
+      level = next;
+    }
+    listed.set(module, found);
+    return found;
+  };
+
+  /**
+   * The shortest name in `module` that resolves to `declaration`: the declaration's own path in
+   * its types (`["path", "PlatformPath", "join"]`), its last names first (`join`, then
+   * `PlatformPath.join`), each resolved forward as a key is, then `default`, then the
+   * declaration's own name under each of the module's exports (`Buffer.from`, where the module
+   * exports a value whose type has the method), shortest export first. Nothing is listed: a hint
+   * asks this for every unknown call.
+   */
+  const nameOf = (module: string, declaration: ts.Node): string | undefined => {
+    const names = pathOf(declaration);
+    const resolves = (name: string): boolean => {
+      const found = target(module, name);
+      return found.kind === "found" && found.declarations.has(declaration);
+    };
+    const own = [...names.map((_, at) => names.slice(names.length - 1 - at).join(".")), "default"];
+    const direct = own.find(resolves);
+    const last = names.at(-1);
+    const moduleSymbols = modulesNamed(module);
+    if (direct !== undefined || last === undefined || moduleSymbols.length === 0) return direct;
+    const exports = [...new Set(moduleSymbols.flatMap((one) => [...childrenOf(one).keys()]))].sort(
+      (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0),
+    );
+    return exports.map((name) => `${name}.${last}`).find(resolves);
+  };
+
+  return {
+    modulesNamed,
+    target,
+    // Only the name the hint gives for a declaration, so "did you mean" and the hint agree
+    // (`join`, not `posix.join` for the same function).
+    names: (module) =>
+      [...listedOf(module)].flatMap(([name, symbols]) =>
+        [...declarationsOf(symbols)].some((node) => nameOf(module, node) === name) ? [name] : [],
+      ),
+    nameOf,
+  };
+}
+
+/** How many aliases (imports, re-exports) a reference is followed through to its module. */
+const MAX_ALIAS_STEPS = 8;
+
+function unwrappedReference(node: ts.Node): ts.Node {
+  let current = node;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isNonNullExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+/** The leftmost name of a reference: `db` of `db.users.watch`, `make` of `make().run`. */
+function referenceRoot(node: ts.Node): ts.Identifier | undefined {
+  const bare = unwrappedReference(node);
+  if (ts.isIdentifier(bare)) return bare;
+  if (
+    ts.isPropertyAccessExpression(bare) ||
+    ts.isElementAccessExpression(bare) ||
+    ts.isCallExpression(bare) ||
+    ts.isNewExpression(bare)
+  ) {
+    return referenceRoot(bare.expression);
+  }
+  return undefined;
+}
+
+/** The module an import or re-export declaration names (`"kit"` of `import { a } from "kit"`). */
+function specifierOf(declaration: ts.Node): ts.StringLiteral | undefined {
+  if (
+    ts.isImportEqualsDeclaration(declaration) &&
+    ts.isExternalModuleReference(declaration.moduleReference) &&
+    ts.isStringLiteral(declaration.moduleReference.expression)
+  ) {
+    return declaration.moduleReference.expression;
+  }
+  const statement = ts.findAncestor(
+    declaration,
+    (node) => ts.isImportDeclaration(node) || ts.isExportDeclaration(node),
+  );
+  const specifier =
+    statement !== undefined &&
+    (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement))
+      ? statement.moduleSpecifier
+      : undefined;
+  return specifier !== undefined && ts.isStringLiteral(specifier) ? specifier : undefined;
+}
+
+/** The module specifiers a file's top-level imports and re-exports write, in file order. */
+function specifiersOf(file: ts.SourceFile): ts.StringLiteral[] {
+  return file.statements.flatMap((statement) => {
+    const specifier =
+      ts.isImportDeclaration(statement) ||
+      ts.isExportDeclaration(statement) ||
+      ts.isImportEqualsDeclaration(statement)
+        ? specifierOf(statement)
+        : undefined;
+    return specifier === undefined ? [] : [specifier];
+  });
+}
+
+/**
+ * The module a `facts` key for a declaration outside the project is written from
+ * (`TypeQueries.factModuleOf`), and the name in it, by the first module that names the
+ * declaration (`FactNames.nameOf`) of these:
+ *
+ * 1. the module the reference's leftmost name is imported from, as the project writes it, after
+ *    following re-exports and aliases out of the project's files;
+ * 2. the modules the files on that way, and the reference's own file, import or re-export;
+ * 3. the module the declaration is declared in (`declare module "x"`), else its package;
+ * 4. the modules of the declaration's own package the program loads: the ambient modules its files
+ *    declare, and the modules the program's files import from it, by name.
+ *
+ * A module of the project's own files is never one: a key names code outside the project.
+ */
+function createFactModules(input: {
+  readonly checker: () => ts.TypeChecker;
+  readonly program: ts.Program;
+  readonly names: FactNames;
+  readonly own: ReadonlySet<string>;
+  readonly isPlatformFile: PlatformFile;
+  readonly packageOf: PackageOf;
+}): (declaration: ts.Node, reference: ts.Node) => FactModule {
+  const { checker, program, names, own, isPlatformFile, packageOf } = input;
+  const known = new WeakMap<ts.Node, Map<ts.Symbol | ts.SourceFile, FactModule>>();
+  let byPackage: ReadonlyMap<string, readonly string[]> | undefined;
+
+  const isOwn = (file: ts.SourceFile): boolean => own.has(file.fileName);
+
+  /** Whether a specifier names a module outside the project, as a key can be resolved from it. */
+  const leavesProject = (specifier: ts.StringLiteral): boolean => {
+    const text = specifier.text;
+    if (text.startsWith(".") || path.isAbsolute(text)) return false;
+    const declarations = checker().getSymbolAtLocation(specifier)?.declarations ?? [];
+    return declarations.length > 0 && declarations.every((one) => !isOwn(one.getSourceFile()));
+  };
+
+  /** The modules of each package the program loads, by name: ambient ones and imported ones. */
+  const modulesByPackage = (): ReadonlyMap<string, readonly string[]> => {
+    if (byPackage !== undefined) return byPackage;
+    const found = new Map<string, Set<string>>();
+    const add = (file: ts.SourceFile, module: string): void => {
+      const owner = packageOf(file.fileName);
+      if (owner === undefined || isOwn(file)) return;
+      found.set(owner, (found.get(owner) ?? new Set()).add(module));
+    };
+    for (const symbol of checker().getAmbientModules()) {
+      for (const declaration of symbol.declarations ?? []) {
+        if (ts.isModuleDeclaration(declaration) && ts.isStringLiteral(declaration.name)) {
+          add(declaration.getSourceFile(), declaration.name.text);
+        }
+      }
+    }
+    for (const file of program.getSourceFiles()) {
+      for (const specifier of specifiersOf(file)) {
+        if (!leavesProject(specifier)) continue;
+        const target = checker().getSymbolAtLocation(specifier)?.declarations?.[0];
+        if (target !== undefined) add(target.getSourceFile(), specifier.text);
+      }
+    }
+    byPackage = new Map(
+      [...found].map(([owner, modules]) => [owner, [...modules].sort()] as const),
+    );
+    return byPackage;
+  };
+
+  /** Step 1 and the files it passes: the module the reference is imported from, followed out. */
+  const imported = (reference: ts.Node): { module?: string; files: ts.SourceFile[] } => {
+    const files = [reference.getSourceFile()];
+    const root = referenceRoot(reference);
+    let symbol = root === undefined ? undefined : checker().getSymbolAtLocation(root);
+    for (let step = 0; step < MAX_ALIAS_STEPS && symbol !== undefined; step++) {
+      if ((symbol.flags & ts.SymbolFlags.Alias) === 0) break;
+      for (const declaration of symbol.declarations ?? []) {
+        const file = declaration.getSourceFile();
+        if (!isOwn(file)) continue;
+        if (!files.includes(file)) files.push(file);
+        const specifier = specifierOf(declaration);
+        if (specifier !== undefined && leavesProject(specifier)) {
+          return { module: specifier.text, files };
+        }
+      }
+      symbol = checker().getImmediateAliasedSymbol(symbol);
+    }
+    return { files };
+  };
+
+  const isPlatformModule = (module: string): boolean => {
+    const declarations = names.modulesNamed(module).flatMap((one) => one.declarations ?? []);
+    return (
+      declarations.length > 0 && declarations.every((one) => isPlatformFile(one.getSourceFile()))
+    );
+  };
+
+  const search = (declaration: ts.Node, reference: ts.Node): FactModule => {
+    const way = imported(reference);
+    const file = declaration.getSourceFile();
+    const owner = packageOf(file.fileName);
+    const candidates = [
+      way.module,
+      ...way.files.flatMap((one) =>
+        specifiersOf(one).flatMap((specifier) =>
+          leavesProject(specifier) ? [specifier.text] : [],
+        ),
+      ),
+      declaredPackageOf({ packageOf }, { file: file.fileName, node: declaration }),
+      ...(owner === undefined ? [] : (modulesByPackage().get(owner) ?? [])),
+    ];
+    for (const module of new Set(candidates)) {
+      if (module === undefined) continue;
+      const name = names.nameOf(module, declaration);
+      if (name !== undefined) {
+        return { kind: "named", module, name, platform: isPlatformModule(module) };
+      }
+    }
+    return way.module === undefined
+      ? { kind: "unnamed" }
+      : { kind: "unnamed", through: way.module };
+  };
+
+  return (declaration, reference) => {
+    const root = referenceRoot(reference);
+    const symbol = root === undefined ? undefined : checker().getSymbolAtLocation(root);
+    // The answer depends on the import the reference comes through, else on its file's imports.
+    const key =
+      symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0
+        ? symbol
+        : reference.getSourceFile();
+    let answers = known.get(declaration);
+    if (answers === undefined) {
+      answers = new Map();
+      known.set(declaration, answers);
+    }
+    const cached = answers.get(key);
+    if (cached !== undefined) return cached;
+    const found = search(declaration, reference);
+    answers.set(key, found);
+    return found;
   };
 }
 

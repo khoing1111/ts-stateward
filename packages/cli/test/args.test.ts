@@ -140,11 +140,19 @@ describe("parseArgs", () => {
   it("parses coverage like check", () => {
     expect(parseArgs(["coverage"])).toEqual({
       ok: true,
-      value: { kind: "coverage", format: "pretty", cwd: undefined },
+      value: { kind: "coverage", format: "pretty", facts: false, cwd: undefined },
     });
     expect(parseArgs(["coverage", "--format", "json", "--cwd", "app"])).toEqual({
       ok: true,
-      value: { kind: "coverage", format: "json", cwd: "app" },
+      value: { kind: "coverage", format: "json", facts: false, cwd: "app" },
+    });
+    expect(parseArgs(["coverage", "--facts"])).toEqual({
+      ok: true,
+      value: { kind: "coverage", format: "pretty", facts: true, cwd: undefined },
+    });
+    expect(parseArgs(["check", "--facts"])).toEqual({
+      ok: false,
+      errors: ["--facts only applies to coverage"],
     });
   });
 
@@ -241,6 +249,32 @@ describe("parseArgs", () => {
     });
   });
 
+  it("parses a name no built-in command has as a pack's command, with the options of deps", () => {
+    expect(parseArgs(["routes", "--format", "json", "--no-cache"])).toEqual({
+      ok: true,
+      value: {
+        kind: "report",
+        name: "routes",
+        format: "json",
+        cwd: undefined,
+        config: undefined,
+        noCache: true,
+      },
+    });
+    expect(parseArgs(["routes", "--help"])).toEqual({
+      ok: true,
+      value: { kind: "report-help", name: "routes", cwd: undefined },
+    });
+    expect(parseArgs(["help", "routes"])).toEqual({
+      ok: true,
+      value: { kind: "report-help", name: "routes", cwd: undefined },
+    });
+    expect(parseArgs(["routes", "--rule", "a/b"])).toEqual({
+      ok: false,
+      errors: ["--rule only applies to check"],
+    });
+  });
+
   it("parses explain", () => {
     expect(parseArgs(["explain", "a/b"])).toEqual({
       ok: true,
@@ -250,7 +284,8 @@ describe("parseArgs", () => {
 
   it.each([
     [[], "give a command, e.g. stateward check"],
-    [["frobnicate"], 'unknown command "frobnicate"'],
+    [["Frobnicate"], 'unknown command "Frobnicate"'],
+    [["routes", "extra"], 'routes takes no arguments, got "extra"'],
     [["check", "--nope"], "unknown option --nope"],
     [["check", "--format"], "--format needs a value"],
     [["check", "--cwd"], "--cwd needs a value"],
@@ -264,11 +299,11 @@ describe("parseArgs", () => {
     ],
     [
       ["init", "--packs", "unions,nope"],
-      '--packs: unknown pack "nope"; known packs: unions, records, async, react-context, errors, ownership, reducers, react',
+      '--packs: unknown pack "nope"; known packs: unions, records, async, react-context, errors, ownership, reducers, react, nestjs, typeorm, node',
     ],
     [
       ["init", "--packs", ""],
-      '--packs: unknown pack ""; known packs: unions, records, async, react-context, errors, ownership, reducers, react',
+      '--packs: unknown pack ""; known packs: unions, records, async, react-context, errors, ownership, reducers, react, nestjs, typeorm, node',
     ],
     [["init", "--preset", "loud"], '--preset must be "recommended" or "strict", not "loud"'],
     [["check", "--packs", "unions"], "--packs only applies to init"],

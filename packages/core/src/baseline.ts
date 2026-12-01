@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { limitFindings } from "./engine.js";
-import { renamedRule } from "./renamed.js";
+import { IGNORE_RULE_ID } from "./ignores.js";
+import { renamedRule, renamesOf } from "./renamed.js";
+import type { Renames } from "./renamed.js";
 import type { CheckResult, Config, Finding } from "./types.js";
 
 export const BASELINE_FILE = "stateward.baseline.json";
@@ -192,11 +194,13 @@ function fingerprinter(context: FingerprintContext): (finding: Finding) => Known
 }
 
 /**
- * Only problems are accepted. A place not checked (an unknown) is not a problem to accept, and a
- * rule failure means stateward is broken there.
+ * Only problems of the rules are accepted. A place not checked (an unknown) is not a problem to
+ * accept, and a rule failure means stateward is broken there. A finding about an ignore comment
+ * (`stateward/ignore`) is not accepted either: the comment is the developer's own, and its fix is
+ * an edit of it, which `check --fix` makes.
  */
 function isAcceptable(finding: Finding): boolean {
-  return finding.kind === "problem";
+  return finding.kind === "problem" && finding.ruleId !== IGNORE_RULE_ID;
 }
 
 /** The baseline that accepts exactly the problems in `findings` (unknowns and failures are left out). */
@@ -228,7 +232,10 @@ export function mergeBaseline(
   ran: ReadonlySet<string>,
   built: Baseline,
 ): Baseline {
-  const kept = (existing?.entries ?? []).filter((entry) => !ran.has(entry.ruleId));
+  // Entries of ignore comments an older stateward wrote never match (`isAcceptable`): dropped.
+  const kept = (existing?.entries ?? []).filter(
+    (entry) => !ran.has(entry.ruleId) && entry.ruleId !== IGNORE_RULE_ID,
+  );
   return { entries: [...kept, ...built.entries].sort(compareEntries) };
 }
 
@@ -313,7 +320,7 @@ export function applyBaseline(
 /** An entry as it is in the file, before legacy entries of one rule and file are combined. */
 type RawEntry = { entry: BaselineEntry; key: string };
 
-function parseEntry(value: unknown, file: string, version: number): RawEntry {
+function parseEntry(value: unknown, file: string, version: number, renames: Renames): RawEntry {
   if (!isRecord(value)) {
     throw broken(file, "has a finding that is not an object", REPAIR);
   }
@@ -366,7 +373,7 @@ function parseEntry(value: unknown, file: string, version: number): RawEntry {
   ]);
   // An entry of a renamed rule: its fingerprint hashed the old id, so it is matched by rule and
   // file, under the new id, until the next `baseline` writes it again.
-  const renamed = renamedRule(ruleId);
+  const renamed = renamedRule(renames, ruleId);
   if (renamed !== undefined) {
     return {
       entry: { kind: "legacy", ruleId: renamed, file: entryFile, message, count },
@@ -401,7 +408,7 @@ function combineLegacy(entries: readonly BaselineEntry[]): BaselineEntry[] {
   return [...combined.values()];
 }
 
-function parseBaseline(text: string, file: string): Baseline {
+function parseBaseline(text: string, file: string, renames: Renames): Baseline {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -429,7 +436,7 @@ function parseBaseline(text: string, file: string): Baseline {
   if (!Array.isArray(findings)) throw broken(file, '"findings" must be a list', REPAIR);
   const seen = new Set<string>();
   const entries = findings.map((value: unknown) => {
-    const { entry, key } = parseEntry(value, file, version);
+    const { entry, key } = parseEntry(value, file, version, renames);
     if (seen.has(key)) {
       throw broken(
         file,
@@ -447,7 +454,7 @@ function parseBaseline(text: string, file: string): Baseline {
  * The baseline, or undefined when there is no file. A file that cannot be read or understood
  * throws `BaselineError`, never "no baseline" (C35).
  */
-export function readBaseline(config: Pick<Config, "configDir">): Baseline | undefined {
+export function readBaseline(config: Pick<Config, "configDir" | "plugins">): Baseline | undefined {
   const file = baselineFile(config);
   let text: string;
   try {
@@ -459,7 +466,7 @@ export function readBaseline(config: Pick<Config, "configDir">): Baseline | unde
       { cause: error },
     );
   }
-  return parseBaseline(text, file);
+  return parseBaseline(text, file, renamesOf(config.plugins));
 }
 
 function writtenEntry(entry: BaselineEntry): Record<string, unknown> {

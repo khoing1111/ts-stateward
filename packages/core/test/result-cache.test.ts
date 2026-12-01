@@ -177,6 +177,39 @@ describe("the result cache", () => {
     expect(again.findings).toEqual(first.findings);
   });
 
+  it("gives a project rule's unstated places, the same from a snapshot read back from JSON (R132)", () => {
+    let checks = 0;
+    const unstated: Rule = {
+      kind: "project",
+      meta,
+      summarize: () => "s",
+      check(summaries, ctx) {
+        checks++;
+        for (const summarized of summaries.keys()) {
+          ctx.unstated({
+            location: { file: summarized, start: 0, end: 0 },
+            needs: [{ module: "kit", name: "load", states: ["throws"] }],
+          });
+        }
+      },
+    };
+    const cache = emptyCache();
+    const first = checkerOf({ unstated }, cache).check();
+    expect(first.findings).toEqual([]);
+    expect(
+      (first.unstated ?? []).map((one) => [one.ruleId, path.basename(one.location.file)]),
+    ).toEqual([
+      ["p/unstated", "a.ts"],
+      ["p/unstated", "b.ts"],
+      ["p/unstated", "c.ts"],
+      ["p/unstated", "d.ts"],
+    ]);
+    const restored = parseSnapshot(JSON.parse(JSON.stringify(toSnapshot(cache))));
+    const again = checkerOf({ unstated }, restored).check();
+    expect(checks).toBe(1);
+    expect(again.unstated).toEqual(first.unstated);
+  });
+
   it("reads a broken or foreign snapshot as an empty cache, never as no findings", () => {
     for (const broken of [null, 3, { format: 999 }, { format: 1, files: { a: 1 }, projects: {} }]) {
       const cache = parseSnapshot(broken);

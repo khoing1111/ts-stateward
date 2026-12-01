@@ -2,12 +2,17 @@ import { createHash } from "node:crypto";
 import { isQueryKind } from "./backend/program-record.js";
 import type { HostQuery, ProgramRecord } from "./backend/program-record.js";
 import type {
+  FactNeed,
+  UnnamedFact,
+  UnstatedPlace,
+  FactSide,
   Finding,
   Fix,
   FixForm,
   FixVerdict,
   Json,
   Location,
+  PluginAnalysis,
   ReadOutcome,
   RelatedLocation,
   Rule,
@@ -21,8 +26,11 @@ import type {
  *   its rule key (`ruleKey`): the findings the rule reported on that file, and a project rule's
  *   summary; with the hash of each declaration (or whole file) of another file the rules read there. A
  *   file whose fingerprint and reads are unchanged is not looked at again.
- * - per project rule, under its rule key: a hash of all its summaries, and the findings its check
- *   produced from them. Equal summaries give equal findings (a project rule decides from its
+ * - per analysis a rule reads (`Plugin.analyses`), under its key (`analysisKey`): a hash of its
+ *   summaries, and the fingerprint of what it solved from them; a project rule that reads it has
+ *   that fingerprint in its inputs, so it is checked again only when the analysis changes.
+ * - per project rule, under its rule key: a hash of all its summaries (and of the analyses it
+ *   reads), and the findings its check produced from them. Equal summaries give equal findings (a project rule decides from its
  *   summaries and options alone), so an edit that leaves every summary as it was does not run
  *   the check again (early cut-off).
  *
@@ -31,7 +39,7 @@ import type {
  */
 
 /** Bumped whenever what is stored, or how a key is computed, changes. */
-export const CACHE_FORMAT = 10;
+export const CACHE_FORMAT = 17;
 
 /**
  * A project rule's summary of one file: the hash of its JSON text, and either that text or, once a
@@ -64,7 +72,7 @@ export type RuleResult = {
 };
 
 /** Frozen all the way down: a cached summary is shared between runs, so no rule may change it. */
-function deepFreeze(value: Json): Json {
+export function deepFreeze(value: Json): Json {
   if (typeof value === "object" && value !== null) {
     for (const member of Object.values(value)) deepFreeze(member);
     Object.freeze(value);
@@ -118,6 +126,8 @@ export type ProjectEntry = {
   /** Hash of the rule's summaries, by file. */
   inputs: string;
   findings: readonly Finding[];
+  /** The places the rule judged leaving out unstated package calls (`ProjectContext.unstated`). */
+  unstated?: readonly UnstatedPlace[];
   /** The rule's marks on the references its file sides handed on (`ProjectContext.read`). */
   marks?: readonly RuleMark[];
   /**
@@ -127,9 +137,20 @@ export type ProjectEntry = {
   summaries?: ReadonlyMap<string, Json>;
 };
 
+/** An analysis's last result (`ResultCache.analyses`). */
+export type AnalysisEntry = {
+  /** Hash of the analysis's summaries, by file. */
+  inputs: string;
+  /** Hash of the JSON text of what `solve` returned from them. */
+  fingerprint: string;
+  /** That value, kept in memory only (undefined when the entry came from disk). */
+  value?: Json;
+};
+
 export type ResultCache = {
   files: Map<string, FileEntry>;
   projects: Map<string, ProjectEntry>;
+  analyses: Map<string, AnalysisEntry>;
   /** By tsconfig path: what its program was built from (backend/program-record.ts). */
   programs: Map<string, ProgramRecord>;
   /**
@@ -140,15 +161,53 @@ export type ResultCache = {
   verdicts: Map<string, Exclude<FixVerdict, { kind: "unchecked" }>>;
   /** Set when a run stored or dropped anything: only then is there something new to save. */
   changed: boolean;
+  /** This run's number: one more than the run that saved the cache read back, 1 for a new one. */
+  run: number;
+  /**
+   * The last run that used each key (`useKey`): a rule's key, an analysis's, a fix verdict's.
+   * Entries under a key no recent run used are dropped when the cache is saved (`pruneUnused`).
+   */
+  used: Map<string, number>;
 };
+
+/** Entries no run among the last this many used are dropped when the cache is saved. */
+export const KEEP_RUNS = 3;
+
+/** Notes that this run uses the entries under `key`, so a save keeps them. */
+export function useKey(cache: ResultCache, key: string): void {
+  if (cache.used.get(key) !== cache.run) cache.used.set(key, cache.run);
+}
+
+/**
+ * Drops the entries under keys that none of the last `KEEP_RUNS` runs used: the results of a
+ * rule or an analysis under an earlier config or code, and verdicts of fixes no longer shown.
+ * Without it, a cache kept every key it ever held and grew past what can be written.
+ */
+export function pruneUnused(cache: ResultCache): void {
+  const oldest = cache.run - KEEP_RUNS + 1;
+  const stale = new Set([...cache.used].filter(([, last]) => last < oldest).map(([key]) => key));
+  if (stale.size === 0) return;
+  for (const key of stale) cache.used.delete(key);
+  // A key no run stamps (a file's own entries, such as its ignore comments) is kept with its file.
+  for (const entry of cache.files.values()) {
+    const rules = [...entry.rules].filter(([key]) => !stale.has(key));
+    if (rules.length !== entry.rules.size) entry.rules = new Map(rules);
+  }
+  for (const map of [cache.projects, cache.analyses, cache.verdicts]) {
+    for (const key of [...map.keys()]) if (stale.has(key)) map.delete(key);
+  }
+}
 
 export function emptyCache(): ResultCache {
   return {
     files: new Map(),
     projects: new Map(),
+    analyses: new Map(),
     programs: new Map(),
     verdicts: new Map(),
     changed: false,
+    run: 1,
+    used: new Map(),
   };
 }
 
@@ -192,6 +251,26 @@ export function ruleKey(input: {
   );
 }
 
+/**
+ * What an analysis's results depend on besides the files: its id, its code, the facts about
+ * packages its `summarize` reads, and the cache format.
+ */
+export function analysisKey(input: {
+  id: string;
+  analysis: PluginAnalysis;
+  facts: unknown;
+}): string {
+  return sha1(
+    JSON.stringify([
+      CACHE_FORMAT,
+      "analysis",
+      input.id,
+      input.facts,
+      [input.analysis.summarize.toString(), input.analysis.solve.toString()],
+    ]),
+  );
+}
+
 // ---- snapshots: the cache as JSON, for the disk ------------------------------------------------
 
 /** The cache as plain JSON. Read back with `parseSnapshot`, which checks every field. */
@@ -217,52 +296,114 @@ export type CacheSnapshot = {
   >;
   projects: Record<
     string,
-    { inputs: string; findings: readonly Finding[]; marks?: readonly RuleMark[] }
+    {
+      inputs: string;
+      findings: readonly Finding[];
+      unstated?: readonly UnstatedPlace[];
+      marks?: readonly RuleMark[];
+    }
   >;
+  /** `ResultCache.analyses`, without the values. */
+  analyses?: Record<string, { inputs: string; fingerprint: string }>;
   programs: Record<string, ProgramRecord>;
   /** `ResultCache.verdicts`: `null` for a fix that compiles, else TypeScript's message. */
   verdicts?: Record<string, string | null>;
+  /** `ResultCache.run` of the run that saved it. */
+  run: number;
+  /** `ResultCache.used`. */
+  used: Record<string, number>;
 };
 
-export function toSnapshot(cache: ResultCache): CacheSnapshot {
-  const files: CacheSnapshot["files"] = {};
-  for (const [file, entry] of [...cache.files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const rules: CacheSnapshot["files"][string]["rules"] = {};
-    for (const [key, result] of entry.rules) {
-      rules[key] = {
-        findings: result.findings,
-        ...(result.summary === undefined
-          ? {}
-          : { summary: summaryText(result.summary), hash: result.summary.hash }),
-        ...(result.marks === undefined ? {} : { marks: result.marks }),
-      };
-    }
-    files[file] = {
-      fingerprint: entry.fingerprint,
-      rules,
-      reads: Object.fromEntries([...entry.reads].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+type FileSnapshot = CacheSnapshot["files"][string];
+
+function byKey<T>(entries: Iterable<readonly [string, T]>): (readonly [string, T])[] {
+  return [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function fileSnapshot(entry: FileEntry): FileSnapshot {
+  const rules: FileSnapshot["rules"] = {};
+  for (const [key, result] of entry.rules) {
+    rules[key] = {
+      findings: result.findings,
+      ...(result.summary === undefined
+        ? {}
+        : { summary: summaryText(result.summary), hash: result.summary.hash }),
+      ...(result.marks === undefined ? {} : { marks: result.marks }),
     };
   }
-  const projects: CacheSnapshot["projects"] = {};
-  for (const [key, entry] of cache.projects) {
-    projects[key] = {
-      inputs: entry.inputs,
-      findings: entry.findings,
-      ...(entry.marks === undefined ? {} : { marks: entry.marks }),
-    };
+  return { fingerprint: entry.fingerprint, rules, reads: Object.fromEntries(byKey(entry.reads)) };
+}
+
+function projectSnapshot(entry: ProjectEntry): CacheSnapshot["projects"][string] {
+  return {
+    inputs: entry.inputs,
+    findings: entry.findings,
+    ...(entry.unstated === undefined ? {} : { unstated: entry.unstated }),
+    ...(entry.marks === undefined ? {} : { marks: entry.marks }),
+  };
+}
+
+/** Everything but the files and the projects, which can be large and are written one by one. */
+function smallParts(cache: ResultCache): Omit<CacheSnapshot, "files" | "projects"> {
+  const analyses: NonNullable<CacheSnapshot["analyses"]> = {};
+  for (const [key, entry] of cache.analyses) {
+    analyses[key] = { inputs: entry.inputs, fingerprint: entry.fingerprint };
   }
   return {
     format: CACHE_FORMAT,
-    files,
-    projects,
+    run: cache.run,
+    used: Object.fromEntries(byKey(cache.used)),
+    analyses,
     programs: Object.fromEntries([...cache.programs]),
     verdicts: Object.fromEntries(
-      [...cache.verdicts]
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([key, verdict]) => [key, verdict.kind === "compiles" ? null : verdict.error]),
+      byKey(cache.verdicts).map(([key, verdict]) => [
+        key,
+        verdict.kind === "compiles" ? null : verdict.error,
+      ]),
     ),
   };
 }
+
+export function toSnapshot(cache: ResultCache): CacheSnapshot {
+  const files: CacheSnapshot["files"] = {};
+  for (const [file, entry] of byKey(cache.files)) files[file] = fileSnapshot(entry);
+  const projects: CacheSnapshot["projects"] = {};
+  for (const [key, entry] of cache.projects) projects[key] = projectSnapshot(entry);
+  return { ...smallParts(cache), files, projects };
+}
+
+/**
+ * A piece of the snapshot's JSON text, for a writer that never holds the whole text (a large
+ * project's is more than one string can hold). `entry`: one file's results, `"<file>":{…}`, which
+ * a writer may leave out (with the comma it places between entries) to keep the file under its
+ * size limit; `end`: the closing text, `END_TEXT`; `part`: the rest. Parts are written as given.
+ */
+export type SnapshotChunk = { readonly kind: "part" | "entry" | "end"; readonly text: string };
+
+/**
+ * The snapshot's JSON text in pieces: `toSnapshot`'s value, with the files last so a writer that
+ * stops adding them still writes a whole snapshot.
+ */
+export function* snapshotChunks(cache: ResultCache): Generator<SnapshotChunk> {
+  const small = JSON.stringify(smallParts(cache));
+  yield { kind: "part", text: `${small.slice(0, -1)},"projects":{` };
+  let first = true;
+  for (const [key, entry] of byKey(cache.projects)) {
+    yield {
+      kind: "part",
+      text: `${first ? "" : ","}${JSON.stringify(key)}:${JSON.stringify(projectSnapshot(entry))}`,
+    };
+    first = false;
+  }
+  yield { kind: "part", text: '},"files":{' };
+  for (const [file, entry] of byKey(cache.files)) {
+    yield { kind: "entry", text: `${JSON.stringify(file)}:${JSON.stringify(fileSnapshot(entry))}` };
+  }
+  yield { kind: "end", text: END_TEXT };
+}
+
+/** The text that closes a snapshot's JSON: its files, then the snapshot. */
+export const END_TEXT = "}}";
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -358,8 +499,19 @@ function parseProgramRecord(value: unknown): ProgramRecord | undefined {
     fingerprints[file] = fingerprint;
   }
   const reads = stringRecord(value.reads);
-  if (queries === undefined || files === undefined || reads === undefined) return undefined;
-  return { inputs: value.inputs, queries, files, fingerprints, reads };
+  const imports = parseList(value.imports, (name) => (typeof name === "string" ? name : undefined));
+  if (
+    queries === undefined ||
+    files === undefined ||
+    reads === undefined ||
+    imports === undefined
+  ) {
+    return undefined;
+  }
+  // A record of a build before facts were resolved through the program has none: they are asked again.
+  const facts = value.facts === undefined ? {} : stringRecord(value.facts);
+  if (facts === undefined) return undefined;
+  return { inputs: value.inputs, queries, files, fingerprints, reads, imports, facts };
 }
 
 /** A JSON object of strings, as a record; undefined when anything else. */
@@ -410,6 +562,50 @@ function parseStrings(value: unknown): string[] | undefined {
   return found;
 }
 
+const SIDES: readonly FactSide[] = ["throws", "rejects"];
+
+/** A `facts` line a finding needs (`FactNeed`); undefined when it has another shape. */
+function parseNeed(value: unknown): FactNeed | undefined {
+  if (!isFields(value)) return undefined;
+  const { module, name, version } = value;
+  const states = parseStrings(value.states);
+  if (typeof module !== "string" || typeof name !== "string" || states === undefined) {
+    return undefined;
+  }
+  if (version !== undefined && typeof version !== "string") return undefined;
+  const sides = SIDES.filter((side) => states.includes(side));
+  if (sides.length !== states.length) return undefined;
+  return { module, name, ...(version === undefined ? {} : { version }), states: sides };
+}
+
+/** A call no `facts` key can name (`UnnamedFact`); undefined when it has another shape. */
+function parseUnnamed(value: unknown): UnnamedFact | undefined {
+  if (!isFields(value)) return undefined;
+  const { name, reason } = value;
+  return typeof name === "string" && typeof reason === "string" ? { name, reason } : undefined;
+}
+
+/** A place judged leaving out unstated package calls (`UnstatedPlace`); undefined for another shape. */
+function parseUnstated(value: unknown): UnstatedPlace | undefined {
+  if (!isFields(value) || typeof value.ruleId !== "string") return undefined;
+  const location = parseLocation(value.location);
+  const needs = value.needs === undefined ? undefined : parseList(value.needs, parseNeed);
+  const unnamed = value.unnamed === undefined ? undefined : parseList(value.unnamed, parseUnnamed);
+  if (
+    location === undefined ||
+    (value.needs !== undefined && needs === undefined) ||
+    (value.unnamed !== undefined && unnamed === undefined)
+  ) {
+    return undefined;
+  }
+  return {
+    ruleId: value.ruleId,
+    location,
+    ...(needs === undefined ? {} : { needs }),
+    ...(unnamed === undefined ? {} : { unnamed }),
+  };
+}
+
 export function parseFinding(value: unknown): Finding | undefined {
   if (!isFields(value)) return undefined;
   const { kind, ruleId, message, hint } = value;
@@ -426,6 +622,11 @@ export function parseFinding(value: unknown): Finding | undefined {
   const guarantees = parseStrings(value.guarantees);
   if (value.guarantees !== undefined && guarantees === undefined) return undefined;
   if (kind === "unknown") {
+    const needs = value.needs === undefined ? undefined : parseList(value.needs, parseNeed);
+    if (value.needs !== undefined && needs === undefined) return undefined;
+    const unnamed =
+      value.unnamed === undefined ? undefined : parseList(value.unnamed, parseUnnamed);
+    if (value.unnamed !== undefined && unnamed === undefined) return undefined;
     return {
       kind,
       ruleId,
@@ -434,6 +635,8 @@ export function parseFinding(value: unknown): Finding | undefined {
       location,
       ...(value.listed === true ? { listed: true as const } : {}),
       ...(guarantees === undefined ? {} : { guarantees }),
+      ...(needs === undefined ? {} : { needs }),
+      ...(unnamed === undefined ? {} : { unnamed }),
     };
   }
   if (kind !== "problem" || !isSeverity(value.severity)) return undefined;
@@ -467,8 +670,22 @@ export function parseFinding(value: unknown): Finding | undefined {
 export function parseSnapshot(value: unknown): ResultCache {
   const cache = emptyCache();
   if (!isFields(value) || value.format !== CACHE_FORMAT) return cache;
-  const { files, projects, programs, verdicts } = value;
+  const { files, projects, programs, verdicts, analyses, run, used } = value;
   if (!isFields(files) || !isFields(projects) || !isFields(programs)) return cache;
+  if (typeof run !== "number" || !Number.isSafeInteger(run) || !isFields(used)) return cache;
+  for (const [key, last] of Object.entries(used)) {
+    if (typeof last !== "number") return emptyCache();
+    cache.used.set(key, last);
+  }
+  // A new run: what it uses is stamped with this number, what it does not keeps the older one.
+  cache.run = run + 1;
+  if (analyses !== undefined && !isFields(analyses)) return cache;
+  for (const [key, entry] of Object.entries(analyses ?? {})) {
+    if (!isFields(entry)) return emptyCache();
+    const { inputs, fingerprint } = entry;
+    if (typeof inputs !== "string" || typeof fingerprint !== "string") return emptyCache();
+    cache.analyses.set(key, { inputs, fingerprint });
+  }
   if (verdicts !== undefined && !isFields(verdicts)) return cache;
   for (const [key, verdict] of Object.entries(verdicts ?? {})) {
     if (verdict === null) cache.verdicts.set(key, { kind: "compiles" });
@@ -513,9 +730,17 @@ export function parseSnapshot(value: unknown): ResultCache {
     if (!isFields(entry) || typeof entry.inputs !== "string") return emptyCache();
     const findings = parseList(entry.findings, parseFinding);
     const marks = parseMarks(entry.marks);
+    const unstated =
+      entry.unstated === undefined ? undefined : parseList(entry.unstated, parseUnstated);
     if (findings === undefined || marks === undefined) return emptyCache();
+    if (entry.unstated !== undefined && unstated === undefined) return emptyCache();
     // The summaries are rebuilt from the file entries when the rule runs.
-    cache.projects.set(key, { inputs: entry.inputs, findings, ...marks });
+    cache.projects.set(key, {
+      inputs: entry.inputs,
+      findings,
+      ...(unstated === undefined ? {} : { unstated }),
+      ...marks,
+    });
   }
   return cache;
 }

@@ -59,9 +59,24 @@ export function exampleBlocks(explain) {
   return blocks;
 }
 
+/** NestJS and the validation packages its examples import, from the nestjs pack's fixtures. */
+const NEST_PACKAGES = [
+  "@nestjs/common",
+  "@nestjs/core",
+  "@nestjs/config",
+  "@nestjs/passport",
+  "@nestjs/schedule",
+  "class-validator",
+  "class-transformer",
+  "rxjs",
+];
+
+/** TypeORM, which the typeorm pack's examples import, from that pack's fixtures. */
+const TYPEORM_PACKAGE = "typeorm";
+
 /**
- * The packages an example may import, one set for every rule: React's own types, and stubs of
- * the libraries the fixtures use (an example imports nothing else).
+ * The packages an example may import, one set for every rule: React's own types, NestJS, and
+ * stubs of the libraries the fixtures use (an example imports nothing else).
  */
 function linkPackages(root, dir) {
   const modules = path.join(dir, "node_modules");
@@ -80,7 +95,13 @@ function linkPackages(root, dir) {
       "react-router-dom",
       path.join(root, "packages/plugin-react-context/test/fixtures/stubs/react-router-dom"),
     ],
+    ...NEST_PACKAGES.map((name) => [
+      name,
+      path.join(root, "packages/plugin-nestjs/node_modules", name),
+    ]),
+    [TYPEORM_PACKAGE, path.join(root, "packages/plugin-typeorm/node_modules", TYPEORM_PACKAGE)],
   ];
+  mkdirSync(path.join(modules, "@nestjs"), { recursive: true });
   // A stub is copied, not linked: its own `import "react"` must resolve from the example.
   for (const [name, target] of links) {
     if (target.includes(`${path.sep}stubs${path.sep}`))
@@ -96,6 +117,12 @@ const COMPILER_OPTIONS = {
   target: "ES2022",
   lib: ["ES2022", "DOM"],
   jsx: "react-jsx",
+  // NestJS examples use parameter decorators and read their metadata; nothing else is affected.
+  experimentalDecorators: true,
+  emitDecoratorMetadata: true,
+  // NestJS's declarations need Node's types, which an example does not load; the example's own
+  // code is still checked in full.
+  skipLibCheck: true,
   noEmit: true,
   types: [],
 };
@@ -137,9 +164,10 @@ function typeErrors(dir, files) {
 
 /**
  * Checks the files (name to code) with only `ruleId` on, as `recommended` sets it (an add-on
- * rule with its add-on listed). Returns the rule's findings and the type errors of the code.
+ * rule with its add-on listed, a convention rule with `conventions: true`), and with the packs whose analyses it reads (`publishers`), their
+ * own rules off. Returns the rule's findings and the type errors of the code.
  */
-function runExample(root, plugin, key, files) {
+function runExample(root, plugin, key, files, publishers) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "stateward-docs-"));
   try {
     const names = [...files.keys()];
@@ -153,13 +181,20 @@ function runExample(root, plugin, key, files) {
     );
     linkPackages(root, dir);
     const rule = plugin.rules[key];
-    const rules = Object.fromEntries(
-      Object.keys(plugin.rules)
+    const rules = Object.fromEntries([
+      ...Object.keys(plugin.rules)
         .filter((other) => other !== key)
         .map((other) => [`${plugin.name}/${other}`, "off"]),
-    );
+      ...publishers.flatMap((publisher) =>
+        Object.keys(publisher.rules).map((other) => [`${publisher.name}/${other}`, "off"]),
+      ),
+    ]);
     const addons = rule.meta.addon === undefined ? [] : [`${plugin.name}/${rule.meta.addon}`];
-    const parsed = parseConfig({ plugins: [plugin], preset: "recommended", rules, addons }, dir);
+    const conventions = rule.meta.tier === "convention";
+    const parsed = parseConfig(
+      { plugins: [plugin, ...publishers], preset: "recommended", rules, addons, conventions },
+      dir,
+    );
     if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
     const result = check({ config: parsed.value, cwd: dir });
     const texts = new Map(names.map((name) => [path.join(dir, name), `${files.get(name)}\n`]));
@@ -181,7 +216,7 @@ function filesOf(blocks, role) {
  * the problems: an example that does not compile, a bad one that does not trigger the rule, or a
  * good one that does.
  */
-export async function exampleOutput(root, plugin, key, explain) {
+export async function exampleOutput(root, plugin, key, explain, publishers = []) {
   const id = `${plugin.name}/${key}`;
   const { formatPretty } = await import(
     pathToFileURL(path.join(root, "packages/cli/dist/format.js")).href
@@ -198,7 +233,7 @@ export async function exampleOutput(root, plugin, key, explain) {
         ? filesOf(blocks, "bad")
         : new Map([...filesOf(blocks, "bad"), ...filesOf(blocks, "good")]);
     if (filesOf(blocks, role).size === 0) continue;
-    const run = runExample(root, plugin, key, files);
+    const run = runExample(root, plugin, key, files, publishers);
     try {
       for (const error of run.errors) problems.push(`${id}: the ${role} example: ${error}`);
       const findings = run.result.findings.filter((finding) => finding.ruleId === id);
@@ -279,6 +314,17 @@ function environmentHash(root) {
     const file = path.join(context, name, "package.json");
     hash.update(existsSync(file) ? readFileSync(file) : `no ${name}`);
   }
+  for (const name of NEST_PACKAGES) {
+    const file = path.join(root, "packages/plugin-nestjs/node_modules", name, "package.json");
+    hash.update(existsSync(file) ? readFileSync(file) : `no ${name}`);
+  }
+  const typeormManifest = path.join(
+    root,
+    "packages/plugin-typeorm/node_modules",
+    TYPEORM_PACKAGE,
+    "package.json",
+  );
+  hash.update(existsSync(typeormManifest) ? readFileSync(typeormManifest) : "no typeorm");
   for (const stubs of [
     "packages/plugin-errors/test/fixtures/stubs/react-error-boundary",
     "packages/plugin-react-context/test/fixtures/stubs/react-router-dom",
@@ -305,7 +351,8 @@ function readCached(dir, key) {
 }
 
 /**
- * Runs the examples of the rules in `entries` ({ id: "pack/rule", folder: "plugin-x", explain })
+ * Runs the examples of the rules in `entries` ({ id: "pack/rule", folder: "plugin-x", explain,
+ * publishers: the folders of the packs whose analyses the rule reads })
  * in worker threads, one per CPU (at most 4): each check builds a TypeScript program, which takes
  * a second or two. Returns the results by id.
  *
@@ -325,6 +372,7 @@ export async function runExamples(root, entries, { cache = true } = {}) {
       if (!packs.has(entry.folder)) packs.set(entry.folder, builtHash(root, entry.folder));
       const key = createHash("sha256")
         .update(`${environment}\0${packs.get(entry.folder)}\0${entry.id}\0${entry.explain}`)
+        .update((entry.publishers ?? []).map((folder) => builtHash(root, folder)).join("\0"))
         .digest("hex");
       keys.set(entry.id, key);
       const hit = readCached(dir, key);

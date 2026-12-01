@@ -26,6 +26,7 @@ import {
 } from "./latest-wins.js";
 import type { LatestWinsSummary } from "./latest-wins-guarantee.js";
 import { calleeName, reactName, unwrapped } from "./react.js";
+import { stableByHooks, wholeStableHooks } from "./stable-hooks.js";
 import { fitted } from "./text.js";
 import { bindingPath, isFunctionLike, RenderScope } from "./value.js";
 
@@ -78,7 +79,6 @@ The effect starts a request every time \`userId\` changes, and nothing stops the
 A function whose parameters take an \`AbortSignal\`, directly or as \`signal\` in an options object (\`fetch(url, { signal })\`, axios's \`signal\`, your own \`fetchUser(id, signal)\`), says it can be cancelled. For every call to one in an effect whose answer sets state (after an \`await\`, in a \`.then\`, or through a function of the component that sets state), the rule proves that the call gets the signal of an \`AbortController\` the effect creates and aborts in its cleanup on every path (an abort under an \`if\` is not proven), or that every write checks a flag the cleanup sets. A loader of the project is listed by \`stateward guarantees\` ("latest wins"), and each finding about a call to it stands against it. What it cannot prove is an error that names the missing step. A signal received by a function written in the effect (\`async function load(signal)\`) counts when every call of it passes the effect's signal. It is silent on:
 
 - an effect that runs once (an empty dependency list, or dependencies that keep their identity): no newer request can overtake it;
-- the calls of TanStack Query, SWR and RTK Query, which manage their own cancellation;
 - a \`catch\` that sets state when the request is aborted: test \`signal.aborted\` there;
 - calls that take no signal, unless you list the add-on below.
 
@@ -86,7 +86,11 @@ It stays on with the React Compiler, which does not change effects.
 
 ## Getting the best from it
 
-Give your loaders a \`signal\` parameter and pass it on to \`fetch\`: the rule then proves every effect that calls them. Name your hooks whose values keep their identity in \`stableHooks\` (shared with \`react/dependency-changes-every-render\`).
+Give your loaders a \`signal\` parameter and pass it on to \`fetch\`: the rule then proves every effect that calls them. Name your hooks whose values keep their identity in \`stableHooks\` (shared with \`react/dependency-changes-every-render\`). When only part of a hook's result keeps it, name that member: \`"use*Query.refetch"\` for a property, \`"use*Mutation[0]"\` for the first element of the array it returns; the rest of the result (\`data\`) still changes. RTK Query's hooks, as 1.2 read them:
+
+\`\`\`ts
+rules: { "react/dependency-changes-every-render": ["warning", { stableHooks: ["use*Query.refetch", "use*Mutation[0]", "useLazy*Query[0]"] }] }
+\`\`\`
 
 ### Calls that cannot be cancelled
 
@@ -102,13 +106,6 @@ rules: { "react/effect-response-race": ["error", { notRequests: ["sleep", "delay
 rules: { "react/effect-response-race": "off" }
 \`\`\`
 `;
-
-/** The data-loading hooks the fix suggests, by the package that provides them. */
-const DATA_HOOKS: readonly { readonly pkg: string; readonly hook: string }[] = [
-  { pkg: "@tanstack/react-query", hook: "useQuery" },
-  { pkg: "react-query", hook: "useQuery" },
-  { pkg: "swr", hook: "useSWR" },
-];
 
 /** The call an awaited expression makes, through parentheses: `fetchUser(id)`. */
 function unwrappedCall(expression: ts.Expression): ts.CallExpression | undefined {
@@ -259,24 +256,15 @@ const REACT_STABLE: Readonly<Record<string, string | null>> = {
   useEffectEvent: null,
 };
 
-/** RTK Query's generated hooks and the part of their result that keeps its identity. */
-const RTK_STABLE: readonly { readonly hook: RegExp; readonly part: string }[] = [
-  { hook: /^useLazy\w*Query$/, part: "0" },
-  { hook: /^use\w*Mutation$/, part: "0" },
-  { hook: /^use\w*Query$/, part: "refetch" },
-];
-
 /**
  * Whether a dependency keeps its identity between renders, so a change of it cannot start a newer
- * request: a setter or `dispatch` from React, a package's stable function (react-redux's
- * `dispatch`, react-router's `navigate`, an RTK Query trigger or `refetch`), or a value of one of
- * the config's `stableHooks`.
+ * request: a setter or `dispatch` from React, a package's function its documentation states
+ * stable (react-redux's `dispatch`), or a value of one of the config's `stableHooks`.
  */
 function keepsIdentity(
   types: TypeQueries,
   scope: RenderScope | undefined,
   dep: ts.Expression,
-  rtk: boolean,
   stableHooks: readonly string[],
 ): boolean {
   const node = unwrapped(dep);
@@ -284,6 +272,7 @@ function keepsIdentity(
   // An object is stable only as a value of a hook in `stableHooks` (a store from context, real-world corpus:
   // outline's `useStores()`); a memoized object changes with its inputs.
   if (!types.isCallable(node)) return fromStableHook(types, node, stableHooks);
+  if (fromStableHook(types, node, stableHooks)) return true;
   const declaration = declarationNode(types, node);
   if (declaration === undefined) return false;
   const found = ts.isBindingElement(declaration)
@@ -303,19 +292,14 @@ function keepsIdentity(
     const part = REACT_STABLE[react];
     return part !== undefined && (part === null ? found.path.length === 0 : found.path[0] === part);
   }
-  if (
-    rtk &&
-    ts.isIdentifier(name) &&
-    found.path.length === 1 &&
-    RTK_STABLE.some((entry) => entry.hook.test(name.text) && entry.part === found.path[0]) &&
-    !isFunctionNode(declarationNode(types, name) ?? name)
-  ) {
-    return true;
-  }
   return scope?.valueOf(node).kind === "stable";
 }
 
-/** Whether `node` is declared from a call of a hook in `stableHooks` (`const store = useStore()`). */
+/**
+ * Whether `node` is declared from a call of a hook in `stableHooks` (`const store = useStore()`),
+ * or is a member of its result that an entry names (`const { refetch } = useItemsQuery()` with
+ * `"use*Query.refetch"`).
+ */
 function fromStableHook(
   types: TypeQueries,
   node: ts.Identifier,
@@ -326,15 +310,21 @@ function fromStableHook(
     declaration === undefined
       ? undefined
       : ts.isBindingElement(declaration)
-        ? bindingPath(declaration)?.declaration
-        : declaration;
-  if (found === undefined || !ts.isVariableDeclaration(found) || found.initializer === undefined) {
+        ? bindingPath(declaration)
+        : ts.isVariableDeclaration(declaration)
+          ? { declaration, path: [] }
+          : undefined;
+  if (
+    found === undefined ||
+    !ts.isVariableDeclaration(found.declaration) ||
+    found.declaration.initializer === undefined
+  ) {
     return false;
   }
-  const call = unwrapped(found.initializer);
+  const call = unwrapped(found.declaration.initializer);
   if (!ts.isCallExpression(call)) return false;
   const name = calleeName(call.expression);
-  return ts.isIdentifier(name) && matchesName(name.text, stableHooks);
+  return ts.isIdentifier(name) && stableByHooks(name.text, found.path, stableHooks);
 }
 
 /** The dependency a request reads (by name), else the first dependency that can change. */
@@ -599,7 +589,7 @@ export const effectResponseRace = defineRule({
       stableHooks: option.strings({
         default: [],
         description:
-          "Hooks (names or globs) whose values keep their identity; this rule also reads the `stableHooks` of `react/dependency-changes-every-render`, so set it there once.",
+          "Hooks (names or globs) whose values keep their identity, or one member of their result (`use*Query.refetch`, `use*Mutation[0]`); this rule also reads the `stableHooks` of `react/dependency-changes-every-render`, so set it there once.",
       }),
     },
     sharedOptions: { stableHooks: "dependency-changes-every-render" },
@@ -611,15 +601,17 @@ export const effectResponseRace = defineRule({
   check(ctx) {
     const { sourceFile, types } = ctx;
     const guessing = ctx.addons.includes("effect-race");
-    const dependencies = types.dependenciesOf(ctx.file);
-    const dataHook = DATA_HOOKS.find((entry) => dependencies.includes(entry.pkg));
-    const rtk = dependencies.includes("@reduxjs/toolkit");
     for (const effect of effectsIn(types, sourceFile)) {
       const scope = isFunctionLike(effect.owner)
-        ? new RenderScope(types, sourceFile, effect.owner, ctx.options.stableHooks)
+        ? new RenderScope(
+            types,
+            sourceFile,
+            effect.owner,
+            wholeStableHooks(ctx.options.stableHooks),
+          )
         : undefined;
       const stable = (dep: ts.Expression): boolean =>
-        keepsIdentity(types, scope, dep, rtk, ctx.options.stableHooks);
+        keepsIdentity(types, scope, dep, ctx.options.stableHooks);
       // With every dependency keeping its identity, the effect runs once: no newer request.
       if (effect.deps !== "none" && effect.deps !== "unreadable" && effect.deps.every(stable)) {
         continue;
@@ -721,10 +713,8 @@ export const effectResponseRace = defineRule({
             `response race: an answer for an old \`${cut.name(input)}\` can overwrite a newer one`,
         ),
         hint: [
-          fitted((cut) =>
-            dataHook === undefined
-              ? `ignore a response that arrives after the effect is cleaned up${later(cut)}:`
-              : `load it with \`${dataHook.hook}\` from ${cut.name(dataHook.pkg)}, which drops late responses, or ignore them${later(cut)}:`,
+          fitted(
+            (cut) => `ignore a response that arrives after the effect is cleaned up${later(cut)}:`,
           ),
           "    let ignore = false;",
           ...(written === undefined ? [] : [`    if (!ignore) ${written};`]),

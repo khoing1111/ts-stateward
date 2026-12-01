@@ -7,9 +7,9 @@ export const RULES = {
     kind: "file",
     meta: {
       description:
-        "Every `switch` over a union handles every case: a `switch` without a `default` lists them all, and a `default` handles only the cases it allows, so a case added later is reported where it is not handled.",
+        "A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled.",
       summary:
-        "a `switch` over a union that misses a case, or whose `default` handles a case nobody allowed",
+        "a `switch` over a union that misses a case; with `conventions: true`, also a `default` that handles a case nobody allowed",
       defaultSeverity: "error",
       tier: "core",
       group: "cases",
@@ -48,6 +48,13 @@ export const RULES = {
               'a case names an enum member by its value (`case "person":`), which TypeScript does not check (info unless set here)',
           },
           description: "A severity per kind of finding.",
+        },
+        hiddenCases: {
+          kind: "boolean",
+          default: false,
+          convention: true,
+          description:
+            "Also report a `default` that handles cases it does not allow (kinds `hidden` and `many-hidden`). A `default` of a union stated open (`OpenUnion<T>`) is always checked.",
         },
         projectTypesOnly: {
           kind: "boolean",

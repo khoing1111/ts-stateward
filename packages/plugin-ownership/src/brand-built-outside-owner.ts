@@ -1,6 +1,7 @@
 import path from "node:path";
 import ts from "@stateward/core/typescript";
 import {
+  codeOnOneLine,
   defineRule,
   matchesFile,
   option,
@@ -812,7 +813,7 @@ const NOTHING: ReadonlySet<string> = new Set(["undefined", "null", "never", "voi
 function valueText(node: ts.Expression, ctx: FileContext): string {
   const type = ctx.types.typeTextOf(node);
   if (type === "any") return "an `any` value";
-  const text = node.getText(ctx.sourceFile).replace(/\s+/g, " ");
+  const text = codeOnOneLine(node.getText(ctx.sourceFile));
   // A template literal holds backticks of its own: a code span around it would show two pairs.
   if (text.includes("`")) return "a template literal";
   return text.length <= 30 ? `\`${text}\`` : `a \`${type.length <= 30 ? type : "value"}\``;
@@ -867,7 +868,7 @@ function readsValue(node: ts.Expression): boolean {
 
 /** The message of a place not checked, after "not checked: ". */
 function heldReason(held: HeldBrand, node: ts.Expression, ctx: FileContext): string {
-  const text = node.getText(ctx.sourceFile).replace(/\s+/g, " ");
+  const text = codeOnOneLine(node.getText(ctx.sourceFile));
   const value = text.includes("`")
     ? "a template literal"
     : text.length <= 30

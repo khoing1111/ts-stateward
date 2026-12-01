@@ -1,5 +1,6 @@
 import { summaryOf, summaryValue } from "./cache.js";
 import { renamedRule } from "./renamed.js";
+import type { Renames } from "./renamed.js";
 import type { RuleResult } from "./cache.js";
 import type { ProjectUnit } from "./backend/typescript6.js";
 import type { MarkedComment } from "./backend/comments.js";
@@ -298,6 +299,16 @@ export type IgnoreScope = {
   ran: ReadonlySet<string>;
   /** The config's `ignores`: whether a reason is required and how an unneeded comment is reported. */
   options: IgnoreOptions;
+  /** The renamed rule ids the packs declare: a comment that names an old id still works. */
+  renames: Renames;
+  /** The rule ids a release removed: a comment that names one ignores nothing and is not needed. */
+  removed: ReadonlySet<string>;
+  /**
+   * By rule id, for the rules that ran: their options that report a kind of finding only when on
+   * and are off now (`hiddenCases` of `unions/non-exhaustive-switch`, a convention). A comment such
+   * a rule finds nothing under may be for that kind, so removing it is not safe.
+   */
+  offOptions: ReadonlyMap<string, readonly string[]>;
 };
 
 function distance(a: string, b: string): number {
@@ -333,6 +344,11 @@ function closest(id: string, known: ReadonlySet<string>): string | undefined {
 const MAX_HEADLINE = 100;
 const MAX_HINT = 140;
 
+/** The first of `texts` that fits `max`, else `shorter`. */
+function firstFitting(texts: readonly string[], max: number, shorter: string): string {
+  return texts.find((text) => text.length <= max) ?? shorter;
+}
+
 /** `text` when it fits `max`, else `shorter`. */
 function fits(text: string, max: number, shorter: string): string {
   return text.length <= max ? text : shorter;
@@ -340,6 +356,11 @@ function fits(text: string, max: number, shorter: string): string {
 
 function names(ids: readonly string[]): string {
   return ids.map((id) => `\`${id}\``).join(", ");
+}
+
+/** The verb for `ids` as its subject: `one` for one id, `many` for several. */
+function verb(ids: readonly unknown[], one: string, many: string): string {
+  return ids.length === 1 ? one : many;
 }
 
 function commentFinding(
@@ -367,6 +388,93 @@ function rebuilt(directive: IgnoreDirective, keep: readonly string[]): string {
   const reason = directive.reason === "" ? "" : `: ${directive.reason}`;
   const body = `stateward-ignore${directive.file ? "-file" : ""} ${keep.join(", ")}${reason}`;
   return directive.block ? `/* ${body} */` : `// ${body}`;
+}
+
+/**
+ * The finding for an ignore comment that ignores nothing: its rules, `unused`, were removed from
+ * stateward or find nothing where it is. When a rule has an option that is off and reports a kind of
+ * finding only when on (`IgnoreScope.offOptions`), the comment may be for that kind: the message says it
+ * ignores nothing with the current config, names the option, and the removal is not a safe fix.
+ */
+function unusedFinding(
+  file: string,
+  directive: IgnoreDirective,
+  unused: readonly string[],
+  scope: IgnoreScope,
+  severity: Exclude<IgnoreScope["options"]["reportUnused"], "off">,
+): Finding {
+  const here = { start: directive.start, end: directive.end };
+  const everything = unused.length === directive.rules.length;
+  const keep = directive.rules.map((rule) => rule.id).filter((id) => !unused.includes(id));
+  const where = directive.file ? "in the file" : "in the code it covers";
+  // A rule a release removed finds nothing because it is gone, not because the code changed.
+  const removed = unused.filter((id) => !scope.known.has(id) && scope.removed.has(id));
+  const others = unused.filter((id) => !removed.includes(id));
+  const off = others.flatMap((id) => {
+    const options = scope.offOptions.get(id) ?? [];
+    return options.length === 0 ? [] : [{ id, options }];
+  });
+  const offOptions = off.flatMap((one) => one.options);
+  const headline =
+    off.length > 0
+      ? fits(
+          `ignore comment ignores nothing in this config: ${off.map((one) => `\`${one.id}\` has ${names(one.options)} off`).join("; ")}`,
+          MAX_HEADLINE,
+          "ignore comment ignores nothing in this config: an option of its rule is off",
+        )
+      : others.length === 0
+        ? fits(
+            `ignore comment is not needed: ${names(removed)} ${verb(removed, "was", "were")} removed from stateward`,
+            MAX_HEADLINE,
+            "ignore comment is not needed: its rules were removed from stateward",
+          )
+        : removed.length > 0
+          ? firstFitting(
+              [
+                `ignore comment is not needed: ${names(removed)} ${verb(removed, "was", "were")} removed from stateward, and ${names(others)} ${verb(others, "finds", "find")} nothing ${where}`,
+                `ignore comment is not needed: ${names(removed)} ${verb(removed, "was", "were")} removed from stateward`,
+              ],
+              MAX_HEADLINE,
+              `ignore comment is not needed: its rules were removed from stateward or find nothing ${where}`,
+            )
+          : fits(
+              `ignore comment is not needed: ${names(others)} ${verb(others, "finds", "find")} nothing ${where}`,
+              MAX_HEADLINE,
+              `ignore comment is not needed: ${String(others.length)} of its rules ${verb(others, "finds", "find")} nothing ${where}`,
+            );
+  const hint =
+    off.length > 0
+      ? fits(
+          `if it is for what ${names(offOptions)} ${verb(offOptions, "reports", "report")}, keep it and turn ${verb(offOptions, "the option", "them")} on (\`conventions: true\` does); else remove it`,
+          MAX_HINT,
+          "if it is for what the option reports, keep it and turn the option on; else remove it",
+        )
+      : others.length === 0
+        ? "remove it (quick fix)"
+        : removed.length > 0
+          ? fits(
+              `remove it (quick fix); ${names(others)} ${verb(others, "finds", "find")} nothing ${where} either`,
+              MAX_HINT,
+              `remove it (quick fix); its other rules find nothing ${where} either`,
+            )
+          : "remove it (quick fix); the code it covered is fixed, or has moved";
+  const fix: Fix = everything
+    ? {
+        title: "Remove the ignore comment",
+        safe: off.length === 0,
+        edits: [
+          {
+            location: { file, start: directive.removeStart, end: directive.removeEnd },
+            newText: "",
+          },
+        ],
+      }
+    : {
+        title: `Remove ${names(unused)} from the ignore comment`,
+        safe: off.length === 0,
+        edits: [{ location: { file, ...here }, newText: rebuilt(directive, keep) }],
+      };
+  return commentFinding(file, here, severity, headline, hint, [fix]);
 }
 
 /** The findings about one comment: no rule named, in the wrong place, unknown id, no reason, not needed. */
@@ -416,9 +524,12 @@ function judge(
           [],
         ),
       );
-    } else if (!scope.known.has(rule.id) && renamedRule(rule.id) !== undefined) {
+    } else if (!scope.known.has(rule.id) && scope.removed.has(rule.id)) {
+      // A removed rule finds nothing: the comment is not needed for it.
+      unused.push(rule.id);
+    } else if (!scope.known.has(rule.id) && renamedRule(scope.renames, rule.id) !== undefined) {
       // A renamed rule: the comment still works under the old id.
-      const now = renamedRule(rule.id) ?? rule.id;
+      const now = renamedRule(scope.renames, rule.id) ?? rule.id;
       // One cause, one message: an ignore that is not needed is removed, not renamed; two fixes on
       // one comment would also clash in `--fix`.
       if (!used.has(now) && scope.ran.has(now)) {
@@ -482,41 +593,9 @@ function judge(
       unused.push(rule.id);
     }
   }
-  if (unused.length > 0 && scope.options.reportUnused !== "off") {
-    const everything = unused.length === directive.rules.length;
-    const keep = directive.rules.map((rule) => rule.id).filter((id) => !unused.includes(id));
-    const where = directive.file ? "in the file" : "in the code it covers";
-    found.push(
-      commentFinding(
-        file,
-        here,
-        scope.options.reportUnused,
-        fits(
-          `ignore comment is not needed: ${names(unused)} finds nothing ${where}`,
-          MAX_HEADLINE,
-          `ignore comment is not needed: ${String(unused.length)} of its rules find nothing ${where}`,
-        ),
-        "remove it (quick fix); the code it covered is fixed, or has moved",
-        [
-          everything
-            ? {
-                title: "Remove the ignore comment",
-                safe: true,
-                edits: [
-                  {
-                    location: { file, start: directive.removeStart, end: directive.removeEnd },
-                    newText: "",
-                  },
-                ],
-              }
-            : {
-                title: `Remove ${names(unused)} from the ignore comment`,
-                safe: true,
-                edits: [{ location: { file, ...here }, newText: rebuilt(directive, keep) }],
-              },
-        ],
-      ),
-    );
+  const severity = scope.options.reportUnused;
+  if (unused.length > 0 && severity !== "off") {
+    found.push(unusedFinding(file, directive, unused, scope, severity));
   }
   if (directive.reason === "" && scope.options.requireReason) {
     const first = directive.rules[0]?.id ?? "<rule>";
@@ -557,7 +636,7 @@ export function applyIgnores(
     const reason =
       finding.kind === "failure"
         ? undefined
-        : coveredBy(directives.get(file) ?? [], finding.ruleId, start, used);
+        : coveredBy(directives.get(file) ?? [], finding.ruleId, start, used, scope.renames);
     if (reason === undefined) kept.push(finding);
     else ignored.push({ finding, reason });
   }
@@ -575,11 +654,13 @@ function coveredBy(
   ruleId: string,
   start: number,
   used: Map<IgnoreDirective, Set<string>>,
+  renames: Renames,
 ): string | undefined {
   let reason: string | undefined;
   for (const directive of list) {
     if (directive.file && !directive.placed) continue;
-    if (!directive.rules.some((rule) => (renamedRule(rule.id) ?? rule.id) === ruleId)) continue;
+    if (!directive.rules.some((rule) => (renamedRule(renames, rule.id) ?? rule.id) === ruleId))
+      continue;
     const covers = directive.file || (directive.coverStart <= start && start <= directive.coverEnd);
     if (!covers) continue;
     const ids = used.get(directive) ?? new Set<string>();

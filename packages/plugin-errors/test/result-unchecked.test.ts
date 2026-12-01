@@ -6,9 +6,17 @@ import { createChecker, parseConfig } from "@stateward/core";
 import { checkFixture, typeErrors } from "@stateward/core/testing";
 import type { TextEdit } from "@stateward/core";
 import { errors } from "../src/index.js";
-import { checkOnly, fixture, says, shown, type Shown } from "./helpers.js";
+import { ADDONS, checkOnly, checkWith, fixture, says, shown, type Shown } from "./helpers.js";
 
 const RULE = "result-unchecked";
+/** The second way a "not checked" test gives: the options that name what a test means. */
+const UNREAD_WAY =
+  "- or, if a name the `if` tests says the call failed or worked (`isError`, `isFailure(result)`), list it in the rule's `failureNames` or `successNames` option";
+/** The names the fixtures test results with, as a project states them in the rule's options. */
+const NAMED = {
+  failureNames: ["isError", "isErr", "isFailure", "isFailed"],
+  successNames: ["isSuccess", "isOk", "isSucceeded"],
+};
 const FLAGGED = fixture(`${RULE}/flagged`);
 
 /**
@@ -86,7 +94,7 @@ function runsWithoutCatch(call: string): Shown {
 }
 
 describe(`errors/${RULE}: flagged`, () => {
-  const found = checkOnly(FLAGGED, RULE);
+  const found = checkWith(FLAGGED, RULE, ["warning", NAMED]);
 
   it("says the lines after a trigger run and the `catch` does not, after another call in the `try`, and that an `if` reading the failure goes on (folders)", () => {
     expect(shown(found).filter((one) => one.file === "folders.ts")).toEqual([
@@ -151,12 +159,23 @@ describe(`errors/${RULE}: flagged`, () => {
       says(
         "save.ts",
         "not checked: whether the `if` tests that `saveSettings(…)` failed: it does not test the result itself",
-        'test the result itself, as in `if ("error" in result) return;`, so the check can be followed',
+        [
+          "one of",
+          '- test the result itself, as in `if ("error" in result) return;`, so the check can be followed',
+          UNREAD_WAY,
+        ].join("\n"),
       ),
     ]);
     expect(found.map((one) => one.kind)).toEqual([
-      ...Array.from({ length: 16 }, () => "problem"),
+      ...Array.from({ length: 18 }, () => "problem"),
       "unknown",
+    ]);
+  });
+
+  it("says the code goes on after a failure it read without reading the value (goes-on)", () => {
+    expect(shown(found).filter((one) => one.file === "goes-on.ts")).toEqual([
+      goesOn("saveUser", "!r.ok", "goes-on.ts"),
+      goesOn("schema.safeParse", "!parsed.success", "goes-on.ts"),
     ]);
   });
 
@@ -178,6 +197,8 @@ describe(`errors/${RULE}: flagged`, () => {
       [unwrap],
       [unwrap],
       [unwrap],
+      [],
+      [],
       [],
       [],
       [],
@@ -245,9 +266,12 @@ describe(`errors/${RULE}: the code the hint shows works where it is shown`, () =
 
 describe(`errors/${RULE} and errors/result-ignored`, () => {
   it("give one message for a dropped trigger, even when `resultTypes` names its result", () => {
-    const { findings } = checkFixture(FLAGGED, [errors()], {
-      "errors/result-ignored": ["error", { resultTypes: ["MutationResult"] }],
-    });
+    const { findings } = checkFixture(
+      FLAGGED,
+      [errors()],
+      { "errors/result-ignored": ["error", { resultTypes: ["MutationResult"] }] },
+      ADDONS,
+    );
     const rules = (file: string): string[] =>
       findings
         .filter(
@@ -269,7 +293,32 @@ describe(`errors/${RULE} and errors/result-ignored`, () => {
 });
 
 describe(`errors/${RULE}: not flagged`, () => {
-  it("accepts `.unwrap()`, `void`, a check that returns, an `else`, the hook's `isError`, a destructured `isError` tested first, a pending state set back, and promises that reject", () => {
+  it("accepts `.unwrap()`, `void`, a check that returns, an `else`, a pending state set back, and promises that reject", () => {
     expect(shown(checkOnly(fixture(`${RULE}/not-flagged`), RULE))).toEqual([]);
+  });
+  it("accepts the hook's `isError`, a destructured `isError` or `isSuccess` tested first, and a guard, once the options name them", () => {
+    expect(shown(checkWith(fixture(`${RULE}/named`), RULE, ["warning", NAMED]))).toEqual([]);
+  });
+});
+
+describe(`errors/${RULE}: names its type does not state`, () => {
+  it("reads `isError`, `isSuccess` or a guard's name as nothing by itself: the test is not checked, with the option to set", () => {
+    const found = checkOnly(fixture(`${RULE}/named`), RULE);
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.every((one) => one.kind === "unknown")).toBe(true);
+    expect(found.every((one) => one.hint.includes("`failureNames`"))).toBe(true);
+  });
+});
+
+describe(`errors/${RULE}: a call declared to return \`never\``, () => {
+  it("ends the branch that handles the failure, read from the declared type, not the name", () => {
+    const found = checkOnly(fixture(`${RULE}/never-exit`), RULE);
+    expect(found.map((one) => [one.kind, one.message])).toEqual([
+      ["problem", expect.stringContaining("schema.safeParse")],
+    ]);
+    const [goesOn] = found;
+    expect(goesOn?.location.start).toBeGreaterThan(
+      readFileSync(fixture(`${RULE}/never-exit/config.ts`), "utf8").indexOf("portGoesOn"),
+    );
   });
 });

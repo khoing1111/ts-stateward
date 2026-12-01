@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -7,19 +8,32 @@ import {
   readFileSync,
   readSync,
   readdirSync,
+  statSync,
   renameSync,
   rmSync,
   rmdirSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { emptyCache, parseSnapshot, toSnapshot } from "./cache.js";
-import type { ResultCache } from "./cache.js";
+import { END_TEXT, emptyCache, parseSnapshot, pruneUnused, snapshotChunks } from "./cache.js";
+import type { ResultCache, SnapshotChunk } from "./cache.js";
 import { cacheEntries, dropLeastRecentlyUsed, limitBytes, markUsed } from "./disk-limits.js";
 import { implementationId } from "./implementation.js";
-import { statewardVersion } from "./package-cache.js";
+
+let version: string | undefined;
+
+/** The stateward version (core's): a new release reads nothing an older one wrote. */
+export function statewardVersion(): string {
+  if (version === undefined) {
+    const read: unknown = createRequire(import.meta.url)("../package.json");
+    const field: unknown =
+      typeof read === "object" && read !== null ? Reflect.get(read, "version") : undefined;
+    version = typeof field === "string" ? field : "unknown";
+  }
+  return version;
+}
 
 /**
  * The results of earlier runs on disk, read and written by the CLI (`stateward check`) and the
@@ -165,7 +179,7 @@ export function openDiskCache(
   const key = createHash("sha1").update(`${project}\n${implementation}`).digest("hex").slice(0, 16);
   const file = path.join(dir, `check-${key}.json`);
   const version = statewardVersion();
-  const cache = readCache(file, { version, implementation, project });
+  const cache = readCache(file, { version, implementation, project }, limit);
   // Used now: when the folder is over its limit, the files used longest ago go first.
   if (cache.files.size > 0) markUsed(file);
   return {
@@ -175,15 +189,23 @@ export function openDiskCache(
       const temporary = `${file}.${String(process.pid)}.${randomBytes(4).toString("hex")}.tmp`;
       try {
         mkdirSync(dir, { recursive: true });
-        writeFileSync(
+        pruneUnused(cache);
+        const head = JSON.stringify({ stateward: version, implementation, project });
+        const written = writeCapped(
           temporary,
-          JSON.stringify({
-            stateward: version,
-            implementation,
-            project,
-            snapshot: toSnapshot(cache),
-          }),
+          `${head.slice(0, -1)},"snapshot":`,
+          snapshotChunks(cache),
+          "}",
+          limit,
         );
+        if (!written) {
+          // Over the limit before any file's results: the old file would be stale, and a cold
+          // run costs time, never findings.
+          rmSync(temporary, { force: true });
+          rmSync(file, { force: true });
+          cache.changed = false;
+          return undefined;
+        }
         renameWithRetry(io.rename ?? renameSync, temporary, file, io.wait ?? sleep);
         // Saved: a later save (after fixes were tried) writes only what changes after this one.
         cache.changed = false;
@@ -197,11 +219,64 @@ export function openDiskCache(
   };
 }
 
+/**
+ * Writes `head`, the chunks and `tail` to `file`, one chunk at a time, so no string holds the
+ * whole text. A file's results that would take the file past `limit` bytes are left out, with
+ * every file's after them: they are checked again on the next run. False, with nothing useful
+ * written, when the parts other than the files' results alone pass the limit.
+ */
+function writeCapped(
+  file: string,
+  head: string,
+  chunks: Iterable<SnapshotChunk>,
+  tail: string,
+  limit: number,
+): boolean {
+  const fd = openSync(file, "w");
+  try {
+    let bytes = 0;
+    const write = (text: string): void => {
+      bytes += writeSync(fd, text);
+    };
+    // Room is kept for the closing text, so the file stays whole and within the limit.
+    const tailBytes = Buffer.byteLength(tail) + Buffer.byteLength(END_TEXT);
+    if (Buffer.byteLength(head) + tailBytes > limit) return false;
+    write(head);
+    let entries = 0;
+    let full = false;
+    for (const chunk of chunks) {
+      if (chunk.kind === "end") {
+        write(chunk.text);
+        continue;
+      }
+      if (chunk.kind === "part") {
+        if (bytes + Buffer.byteLength(chunk.text) + tailBytes > limit) return false;
+        write(chunk.text);
+        continue;
+      }
+      if (full) continue;
+      const text = entries === 0 ? chunk.text : `,${chunk.text}`;
+      if (bytes + Buffer.byteLength(text) + tailBytes > limit) {
+        full = true;
+        continue;
+      }
+      write(text);
+      entries++;
+    }
+    write(tail);
+    return true;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 type Written = { version: string; implementation: string; project: string };
 
-function readCache(file: string, expected: Written): ResultCache {
+function readCache(file: string, expected: Written, limit: number): ResultCache {
   let parsed: unknown;
   try {
+    // A file past the limit (an older stateward wrote it) is not read: it may not fit in a string.
+    if (statSync(file).size > limit) return emptyCache();
     parsed = JSON.parse(readFileSync(file, "utf8"));
   } catch {
     // Missing, unreadable or not JSON: a cold run.

@@ -23,6 +23,12 @@ export type RuleCost = {
    * triggers first, which later questions of any rule then reuse.
    */
   readonly typeMs: number;
+  /**
+   * Of `typeMs`, the first answer to each question (a method asked about the same node, symbol or
+   * value): the shared type checking, which later questions of any rule reuse. The rest of `ms` is
+   * the rule's own work.
+   */
+  readonly firstTypeMs: number;
   /** Files the rule ran on (not counting results reused from the cache). */
   readonly files: number;
   /**
@@ -52,6 +58,8 @@ export type RunTiming = {
   readonly programMs: number;
   /** Of the rules' time, inside type questions: the type checking the rules ask for. */
   readonly typeMs: number;
+  /** Of `typeMs`, the first answer to each question: the shared type checking (`RuleCost.firstTypeMs`). */
+  readonly firstTypeMs: number;
   /** Dependency fingerprints for the results cache. */
   readonly fingerprintMs: number;
   /**
@@ -74,6 +82,7 @@ type Mutable = {
   fileMs: number;
   projectMs: number;
   typeMs: number;
+  firstTypeMs: number;
   files: number;
   reused: number;
   allocatedBytes: number;
@@ -120,6 +129,30 @@ export function createTimingRecorder({
   /** The type time of the rule that is running; undefined between rules. */
   let current: Mutable | undefined;
   const wrapped = new WeakMap<TypeQueries, TypeQueries>();
+  /** The questions asked so far, by their first argument, then the method: a second ask is not first. */
+  const askedOn = new WeakMap<object, Set<string | symbol>>();
+  const askedBy = new Map<string, Set<string | symbol>>();
+  /** Whether this is the first time `method` is asked about `subject` in the run; notes it. */
+  const firstAsk = (method: string | symbol, subject: unknown): boolean => {
+    let methods: Set<string | symbol> | undefined;
+    if (typeof subject === "object" && subject !== null) {
+      methods = askedOn.get(subject);
+      if (methods === undefined) {
+        methods = new Set();
+        askedOn.set(subject, methods);
+      }
+    } else {
+      const key = `${typeof subject}:${String(subject)}`;
+      methods = askedBy.get(key);
+      if (methods === undefined) {
+        methods = new Set();
+        askedBy.set(key, methods);
+      }
+    }
+    if (methods.has(method)) return false;
+    methods.add(method);
+    return true;
+  };
 
   const costOf = (ruleId: string, kind: "file" | "project"): Mutable => {
     let found = rules.get(ruleId);
@@ -132,6 +165,7 @@ export function createTimingRecorder({
         fileMs: 0,
         projectMs: 0,
         typeMs: 0,
+        firstTypeMs: 0,
         files: 0,
         reused: 0,
         allocatedBytes: 0,
@@ -205,12 +239,16 @@ export function createTimingRecorder({
               }
               // A question asked inside another (none today) is counted once, by the outer one.
               current = undefined;
+              // The second pass asks everything again: only the check's first asks are shared.
+              const first = typeSide === "typeMs" && firstAsk(key, args[0]);
               const at = performance.now();
               try {
                 const answer: unknown = Reflect.apply(value, target, args);
                 return answer;
               } finally {
-                cost[typeSide] += performance.now() - at;
+                const spent = performance.now() - at;
+                cost[typeSide] += spent;
+                if (first) cost.firstTypeMs += spent;
                 current = cost;
               }
             };
@@ -238,12 +276,14 @@ export function createTimingRecorder({
       const ruleMs = costs.reduce((sum, cost) => sum + cost.ms, 0);
       const warmMs = costs.reduce((sum, cost) => sum + (cost.warmMs ?? 0), 0);
       const typeMs = costs.reduce((sum, cost) => sum + cost.typeMs, 0);
+      const firstTypeMs = costs.reduce((sum, cost) => sum + cost.firstTypeMs, 0);
       // The second pass is not part of the check: the total is what the check alone took.
       const totalMs = elapsed - warmMs;
       return {
         totalMs,
         programMs,
         typeMs,
+        firstTypeMs,
         fingerprintMs,
         ledgerMs,
         otherMs: Math.max(0, totalMs - programMs - fingerprintMs - ledgerMs - ruleMs),

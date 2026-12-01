@@ -5,6 +5,7 @@ import {
   option,
   releaseCandidates,
   releaseTraitOf,
+  reportWithheld,
 } from "@stateward/core";
 import type {
   FileContext,
@@ -24,7 +25,7 @@ import {
   within,
   type Effect,
 } from "./effects.js";
-import { globalCallName, isPlatform, unwrapped } from "./react.js";
+import { globalCallName, packageGlobalCall, packageGlobalUnknown, unwrapped } from "./react.js";
 import { fitted } from "./text.js";
 
 const EXPLAIN = `# react/effect-missing-cleanup
@@ -73,19 +74,19 @@ A cleanup that calls a function declared outside the effect with what was starte
 
 It looks for these, each with what undoes it in a returned cleanup:
 
-- a value whose release trait is stated: a \`Disposable\` type, the \`Release<T>\` marker, a \`facts\` line (\`returns: "release"\`) or the facts the ownership pack ships (Firebase \`onSnapshot\`, RxJS, Redux and zustand \`subscribe\`). It is found whatever the function is called, and the note says where the trait comes from: calling it, its stated method or \`[Symbol.dispose]()\` undoes it. Node's own \`Disposable\` types (child processes, streams, timers) state nothing. The names below are the guess for everything else;
-- \`addEventListener(type, handler)\`: \`removeEventListener\` with the same target, type and handler variable, or aborting the \`signal\` passed in its options. A handler written inline cannot be removed, since the cleanup cannot name the same function;
+- a value whose release trait is stated: a \`Disposable\` type, a \`facts\` line (\`returns: "release"\`) or the facts this pack ships (Firebase \`onSnapshot\`, RxJS, Redux and zustand \`subscribe\`). It is found whatever the function is called, and the note says where the trait comes from: calling it, its stated method or \`[Symbol.dispose]()\` undoes it. Node's own \`Disposable\` types (child processes, streams, timers) state nothing;
+- the platform's \`addEventListener(type, handler)\` (\`EventTarget\`, read from its declaration, not its name): \`removeEventListener\` with the same target, type and handler variable, or aborting the \`signal\` passed in its options. A handler written inline cannot be removed, since the cleanup cannot name the same function;
 - \`setInterval(…)\`: \`clearInterval\` on the stored id;
 - \`setTimeout(…)\`: \`clearTimeout\` on the stored id; reported only when the timeout sets state, or the effect runs more than once (it has dependencies, or no list);
 - a timer kept in a ref that the effect clears itself before it starts the next one (a debounce): only unmount is missing, and the fix is an effect of its own, \`useEffect(() => () => clearTimeout(timer.current), [])\`;
-- \`subscribe(…)\` or \`.on(…)\` that returns an unsubscribe function (call it, or return the call itself) or a subscription object (its \`unsubscribe()\`), or the emitter's own way with the same arguments: \`bus.off(event, handler)\` for \`bus.on(event, handler)\`, \`removeListener\` for \`addListener\`;
-- \`new ResizeObserver\`, \`IntersectionObserver\` or \`MutationObserver\`: \`disconnect()\`;
-- \`new WebSocket\` or \`EventSource\`: \`close()\`.
+- a call of a method you list in \`subscribeMethods\` (none by default) that returns an unsubscribe function (call it, or return the call itself) or a subscription object (its \`unsubscribe()\`);
+- the platform's \`new ResizeObserver\`, \`IntersectionObserver\` or \`MutationObserver\`: \`disconnect()\`;
+- the platform's \`new WebSocket\` or \`EventSource\`: \`close()\`.
 
 Something kept in a ref or a variable outside the effect may also be stopped by another effect of the same component with an empty dependency list (its cleanup runs on unmount), when this effect runs once or clears the previous one itself. A value created only on some paths (\`supported ? new ResizeObserver(…) : undefined\`) and stopped through \`?.\` counts as stopped. It is silent on:
 
 - something started in a function the effect calls, or in a callback it passes on (\`.then(() => addEventListener(…))\`);
-- an \`.on(…)\` that returns the emitter itself rather than an unsubscribe (Node's \`EventEmitter\`): undone by \`.off\`, which this rule does not check;
+- a package's subscription that neither its types, the facts above nor your config state: a method's name does not say what it starts. State it with a \`facts\` line (\`returns: "release"\`) or list the method in \`subscribeMethods\`;
 - libraries' own resources (a map, a chart) other than the ones above; the options add classes and methods to the lists, or leave \`setTimeout\` out.
 
 It stays on with the React Compiler, which does not add cleanups.
@@ -110,9 +111,9 @@ const OPTIONS = {
       "Built-in classes whose instance is stopped with `close()` (add BroadcastChannel…).",
   }),
   subscribeMethods: option.strings({
-    default: ["subscribe", "on"],
+    default: [],
     description:
-      "Methods that start a subscription and return a way to stop it (an unsubscribe function or object).",
+      "Methods of your code or a package that start a subscription and return a way to stop it (an unsubscribe function or object): `subscribe`, `on`…",
   }),
   timeouts: option.boolean({
     default: true,
@@ -265,12 +266,6 @@ function setsState(types: TypeQueries, call: ts.CallExpression): boolean {
   return found;
 }
 
-/**
- * Node's types add `[Symbol.dispose]` to child processes, streams and timers, which end by
- * themselves: their `Disposable` type states no release.
- */
-const PLATFORM: readonly string[] = ["@types/node"];
-
 /** The method that releases a value with the release trait: none for a function. */
 function releaseMethod(trait: ReleaseTrait): string | undefined {
   switch (trait.way.kind) {
@@ -283,7 +278,7 @@ function releaseMethod(trait: ReleaseTrait): string | undefined {
   }
 }
 
-/** What an effect starts whose release trait is stated (a type, a marker, a `facts` line). */
+/** What an effect starts whose release trait is stated (a type, a `facts` line). */
 function startedWithTrait(
   ctx: FileContext<Settings>,
   node: ts.Node,
@@ -292,8 +287,13 @@ function startedWithTrait(
 ): Started | undefined {
   if (!ts.isCallExpression(node) && !ts.isNewExpression(node)) return undefined;
   if (!candidate(node)) return undefined;
-  const trait = releaseTraitOf(node, ctx, { platformPackages: PLATFORM });
+  const trait = releaseTraitOf(node, ctx);
   if (trait === undefined) return undefined;
+  if (trait.kind === "unread") {
+    const call = `${ts.isNewExpression(node) ? "new " : ""}${textOf(unwrapped(node.expression), ctx.sourceFile)}(…)`;
+    reportWithheld(ctx, trait, node, `whether \`${call}\` needs a release`);
+    return undefined;
+  }
   const method = releaseMethod(trait);
   return {
     kind: "subscription",
@@ -320,7 +320,7 @@ function startedBy(
       : settings.connections.includes(name)
         ? "connection"
         : undefined;
-    if (kind === undefined || !isPlatform(types, node.expression)) return undefined;
+    if (kind === undefined || !types.isPlatformName(node.expression)) return undefined;
     return { kind, node, constructor: name, stored: storedIn(types, node, effect, sourceFile) };
   }
   if (!ts.isCallExpression(node)) return undefined;
@@ -340,7 +340,12 @@ function startedBy(
       refManaged: clearedBefore(effect, node, stored, sourceFile),
     };
   }
-  if (ts.isPropertyAccessExpression(callee) && callee.name.text === "addEventListener") {
+  // The platform's `EventTarget.addEventListener`, read from its declaration.
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === "addEventListener" &&
+    types.isPlatformName(callee.name)
+  ) {
     const [type, handler, options] = node.arguments;
     if (type === undefined || handler === undefined) return undefined;
     const inner = unwrapped(handler);
@@ -387,16 +392,6 @@ function startedBy(
     trait: undefined,
   };
 }
-
-/**
- * Methods that start a subscription, and the methods of the same object that end it when called
- * with the same arguments (an event emitter's `on` and `off`).
- */
-const UNDONE_BY: ReadonlyMap<string, readonly string[]> = new Map([
-  ["on", ["off", "removeListener"]],
-  ["addListener", ["removeListener", "off"]],
-  ["subscribe", ["unsubscribe"]],
-]);
 
 /** The parts of a cleanup call: `window.removeEventListener` → receiver `window`, name. */
 function callParts(
@@ -447,17 +442,17 @@ function undone(
       return parts.some((part) => CLEARS.includes(part.callee) && part.args[0] === stored);
     case "subscription": {
       if (returned.some((call) => call === started.node)) return true;
-      // `bus.on(event, handler)` undone the emitter's way: `bus.off(event, handler)`.
+      // `bus.on(event, handler)` undone by another method of the same object with the same
+      // arguments (`bus.off(event, handler)`): read from the call, not from the method's name.
       if (ts.isCallExpression(started.node)) {
         const start = callParts(started.node, sourceFile);
-        const undoers = UNDONE_BY.get(start.name) ?? [];
         if (
           start.receiver !== undefined &&
           start.args.length > 0 &&
           parts.some(
             (part) =>
               part.receiver === start.receiver &&
-              undoers.includes(part.name) &&
+              part.name !== start.name &&
               part.args.length === start.args.length &&
               part.args.every((arg, i) => arg === start.args[i]),
           )
@@ -693,7 +688,21 @@ function checkEffect(
 ): void {
   const { sourceFile, types } = ctx;
   const started: Started[] = [];
+  const timers = new Set(ctx.options.timeouts ? ["setInterval", "setTimeout"] : ["setInterval"]);
+  const ownPackage = types.packageOf(ctx.file);
   forEachOwn(effect.callback, (node) => {
+    // A timer another package declares may not be the platform's: not checked until `platform`
+    // says it is.
+    const foreign = ts.isCallExpression(node)
+      ? packageGlobalCall(types, node, timers, ownPackage)
+      : undefined;
+    if (foreign !== undefined) {
+      ctx.unknown({
+        ...packageGlobalUnknown(foreign, `whether the effect stops \`${foreign.name}(…)\``),
+        node,
+      });
+      return;
+    }
     // A stated release trait is certain; the names below are the guess for the rest.
     const found =
       startedWithTrait(ctx, node, effect, candidate) ??

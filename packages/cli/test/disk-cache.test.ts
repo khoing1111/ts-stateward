@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -125,6 +126,75 @@ describe("stateward check: the disk cache", { timeout: 30_000 }, () => {
     expect(cacheFiles()).toEqual([]);
   });
 });
+
+describe(
+  "stateward check: the disk cache and the options `conventions` sets",
+  { timeout: 60_000 },
+  () => {
+    const fixtures = fileURLToPath(new URL("fixtures", import.meta.url));
+    let work = "";
+
+    beforeEach(() => {
+      work = mkdtempSync(path.join(fixtures, "tmp-"));
+      cpSync(path.join(fixtures, "adopt", "src"), path.join(work, "src"), { recursive: true });
+      cpSync(path.join(fixtures, "adopt", "tsconfig.json"), path.join(work, "tsconfig.json"));
+    });
+
+    afterEach(() => {
+      rmSync(work, { recursive: true, force: true });
+    });
+
+    const configWith = (conventions: boolean): void => {
+      writeFileSync(
+        path.join(work, "stateward.config.mjs"),
+        [
+          'import { unions } from "@stateward/plugin-unions";',
+          `export default { preset: "recommended", conventions: ${String(conventions)}, plugins: [unions()], include: ["src/**"] };`,
+          "",
+        ].join("\n"),
+      );
+    };
+
+    async function kinds(withCache: boolean): Promise<unknown> {
+      let stdout = "";
+      const env: CliEnv = {
+        cwd: work,
+        stdout: (text) => (stdout += text),
+        stderr: () => undefined,
+        color: false,
+        environment: {},
+        ...(withCache ? { cacheDir: () => cacheDir } : {}),
+      };
+      await main(["check", "--format", "json", ...(withCache ? [] : ["--no-cache"])], env);
+      return withoutTime(stdout);
+    }
+
+    /** The findings of the `hidden` kind: a `default` that takes cases no `case` names. */
+    const hidden = (output: unknown): unknown[] => {
+      const findings: unknown =
+        typeof output === "object" && output !== null ? Reflect.get(output, "findings") : undefined;
+      return Array.isArray(findings)
+        ? findings.filter(
+            (finding: unknown) =>
+              typeof finding === "object" &&
+              finding !== null &&
+              String(Reflect.get(finding, "message")).includes("which no `case` names"),
+          )
+        : [];
+    };
+
+    it("gives the results of a run without the cache, from a cold cache, with conventions on, off and on", async () => {
+      for (const conventions of [true, false, true]) {
+        configWith(conventions);
+        const cached = await kinds(true);
+        const uncached = await kinds(false);
+        expect(cached).toEqual(uncached);
+        // `hiddenCases`, a convention option, is what reports the `default` in `label`.
+        expect(hidden(cached).length > 0).toBe(conventions);
+      }
+    });
+  },
+);
 
 describe("stateward check: the disk cache after a rebuild", { timeout: 60_000 }, () => {
   const cli = fileURLToPath(new URL("../dist/bin.js", import.meta.url));

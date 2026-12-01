@@ -1,0 +1,1 @@
+{ "name": "nest-six-dto", "private": true, "dependencies": { "@nestjs/common": "6.11.11", "class-validator": "0.14.0", "typeorm": "0.3.17" } }

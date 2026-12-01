@@ -75,6 +75,8 @@ export type Command =
   | {
       kind: "coverage";
       format: OutputFormat;
+      /** `--facts`: the package calls not checked for want of a `facts` line, ranked, and a block to paste. */
+      facts: boolean;
       cwd: string | undefined;
       config: string | undefined;
       /** `--no-cache`: neither read nor write the results of earlier runs. */
@@ -114,7 +116,22 @@ export type Command =
       /** `--no-cache`: neither read nor write the results of earlier runs. */
       noCache: true | undefined;
     }
-  /** `--cwd`: the project whose results cache is shown or cleaned (with the shared package cache). */
+  /**
+   * A command no built-in has that may be a report a pack contributes (`Plugin.reports`), such as
+   * `routes`: the config decides, when the command runs.
+   */
+  | {
+      kind: "report";
+      name: string;
+      format: OutputFormat;
+      cwd: string | undefined;
+      config: string | undefined;
+      /** `--no-cache`: neither read nor write the results of earlier runs. */
+      noCache: true | undefined;
+    }
+  /** `<name> --help` for a name that may be a pack's report. */
+  | { kind: "report-help"; name: string; cwd: undefined }
+  /** `--cwd`: the project whose results cache is shown or cleaned. */
   | { kind: "cache"; action: "stats" | "clean"; cwd: string | undefined }
   /** `--help`, `help`, or `<command> --help`: print the overview, or that command's page. */
   | { kind: "help"; topic: HelpTopic | undefined; cwd: undefined }
@@ -146,6 +163,7 @@ type Options = {
   verifyFixes: boolean;
   hook: HookKind | undefined;
   force: boolean;
+  facts: boolean;
   prune: boolean;
   baseline: boolean;
   /** `--max-memory <MB>`: bin.ts acts on it before anything runs (heap.ts); checked here. */
@@ -177,6 +195,9 @@ const ANALYSES: readonly string[] = [
   "deps",
   "guarantees",
 ];
+
+/** A name that can be a pack's report command: kebab-case, as the config requires of report names. */
+const REPORT_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 
 function isFormat(value: string): value is CheckFormat {
   return value === "pretty" || value === "json" || value === "github";
@@ -222,6 +243,7 @@ function parseOptions(args: readonly string[]): ParseResult<Options> {
     hook: undefined,
     force: false,
     prune: false,
+    facts: false,
     baseline: false,
     maxMemory: undefined,
     positionals: [],
@@ -301,6 +323,10 @@ function parseOptions(args: readonly string[]): ParseResult<Options> {
     }
     if (arg === "--prune") {
       options.prune = true;
+      continue;
+    }
+    if (arg === "--facts") {
+      options.facts = true;
       continue;
     }
     if (arg === "--baseline") {
@@ -385,19 +411,34 @@ export function parseArgs(argv: readonly string[]): ParseResult<Command> {
     const [topic] = rest;
     if (topic === undefined)
       return { ok: true, value: { kind: "help", topic: undefined, cwd: undefined } };
-    return isHelpTopic(topic)
-      ? { ok: true, value: { kind: "help", topic, cwd: undefined } }
+    if (isHelpTopic(topic)) return { ok: true, value: { kind: "help", topic, cwd: undefined } };
+    return REPORT_NAME.test(topic)
+      ? { ok: true, value: { kind: "report-help", name: topic, cwd: undefined } }
       : { ok: false, errors: [`unknown command "${topic}"`] };
   }
   if (name === "--version" || name === "-v")
     return { ok: true, value: { kind: "version", cwd: undefined } };
   if (rest.includes("--help") || rest.includes("-h")) {
-    return isHelpTopic(name)
-      ? { ok: true, value: { kind: "help", topic: name, cwd: undefined } }
+    if (isHelpTopic(name))
+      return { ok: true, value: { kind: "help", topic: name, cwd: undefined } };
+    return REPORT_NAME.test(name)
+      ? { ok: true, value: { kind: "report-help", name, cwd: undefined } }
       : { ok: false, errors: [`unknown command "${name}"`] };
+  }
+  if (!isHelpTopic(name) && !REPORT_NAME.test(name)) {
+    return { ok: false, errors: [`unknown command "${name}"`] };
   }
   const options = parseOptions(rest);
   if (!options.ok) return options;
+  return commandOf(isHelpTopic(name) ? name : { report: name }, options.value);
+}
+
+/**
+ * The command from its options, once they parsed. A report (`{ report: name }`) takes the options
+ * of `deps`: a format, the cache, the config and the folder.
+ */
+function commandOf(given: string | { report: string }, parsed: Options): ParseResult<Command> {
+  const name = typeof given === "string" ? given : "deps";
   const {
     format,
     cwd,
@@ -424,10 +465,11 @@ export function parseArgs(argv: readonly string[]): ParseResult<Command> {
     hook,
     force,
     prune,
+    facts,
     baseline,
     maxMemory,
     positionals,
-  } = options.value;
+  } = parsed;
   if (max !== undefined && (name !== "check" || format === "json" || format === "github")) {
     return { ok: false, errors: ["--max only applies to check with the pretty format"] };
   }
@@ -553,6 +595,9 @@ export function parseArgs(argv: readonly string[]): ParseResult<Command> {
   if (name !== "baseline" && prune) {
     return { ok: false, errors: ["--prune only applies to baseline"] };
   }
+  if (name !== "coverage" && facts) {
+    return { ok: false, errors: ["--facts only applies to coverage"] };
+  }
   if (name !== "next" && baseline) {
     return { ok: false, errors: ["--baseline only applies to next"] };
   }
@@ -573,6 +618,17 @@ export function parseArgs(argv: readonly string[]): ParseResult<Command> {
   }
   // "github" was refused above for every command but check.
   const plainFormat: OutputFormat = format === "json" ? "json" : "pretty";
+  if (typeof given !== "string") {
+    return positionals.length === 0
+      ? {
+          ok: true,
+          value: { kind: "report", name: given.report, format: plainFormat, cwd, config, noCache },
+        }
+      : {
+          ok: false,
+          errors: [`${given.report} takes no arguments, got "${positionals.join(" ")}"`],
+        };
+  }
   switch (name) {
     case "check":
       return positionals.length === 0
@@ -606,7 +662,10 @@ export function parseArgs(argv: readonly string[]): ParseResult<Command> {
         : { ok: false, errors: [`baseline takes no arguments, got "${positionals.join(" ")}"`] };
     case "coverage":
       return positionals.length === 0
-        ? { ok: true, value: { kind: "coverage", format: plainFormat, cwd, config, noCache } }
+        ? {
+            ok: true,
+            value: { kind: "coverage", format: plainFormat, facts, cwd, config, noCache },
+          }
         : { ok: false, errors: [`coverage takes no arguments, got "${positionals.join(" ")}"`] };
     case "plan":
       return positionals.length === 0

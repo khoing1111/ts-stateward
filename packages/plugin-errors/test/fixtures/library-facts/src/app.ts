@@ -1,11 +1,8 @@
-import { DeclaredError, fetchIt, parse } from "declared-lib";
-import { LibError, each, load, missing } from "inferred-lib";
-import { check } from "cjs-lib";
-import { get } from "minified-lib";
-import { hash } from "native-lib";
-import { run } from "eval-lib";
+import { fetchIt, parse } from "declared-lib";
+import { LibError, load } from "inferred-lib";
 import { go, later } from "config-lib";
-import { deep } from "large-lib";
+// The package ships no types: `untyped.d.ts` declares the module without them, so `send` is `any`.
+import { send } from "untyped-lib";
 
 export function useDeclared(): string {
   return parse("x");
@@ -19,28 +16,8 @@ export function useInferred(): unknown {
   return load("x");
 }
 
-export function useCallback(): void {
-  each(() => {});
-}
-
-export function useMissing(): void {
-  missing();
-}
-
-export function useCommonJs(): number {
-  return check(1);
-}
-
-export function useMinified(): unknown {
-  return get({}, "a.b");
-}
-
-export function useNative(): string {
-  return hash("x");
-}
-
-export function useEval(): unknown {
-  return run("1");
+export function useUntyped(): unknown {
+  return send();
 }
 
 export function useConfig(): void {
@@ -51,19 +28,21 @@ export async function useConfigAsync(): Promise<void> {
   await later();
 }
 
-export function useLarge(): number {
-  return deep();
+/**
+ * `load`'s code throws `LibError`, but nothing states it: the tag is not checked.
+ * @throws {LibError} when the text is empty
+ */
+export function parseTagged(text: string): unknown {
+  return load(text);
 }
 
 export function handles(): void {
   try {
     load("x");
-    get({}, "a");
+    go();
   } catch (e) {
     if (e instanceof LibError) {
       console.log("lib");
-    } else if (e instanceof DeclaredError) {
-      console.log("declared");
     }
   }
 }
@@ -72,5 +51,5 @@ declare const external: { run(): void };
 
 export function useMixed(): unknown {
   external.run();
-  return get({}, "a");
+  return load("a");
 }

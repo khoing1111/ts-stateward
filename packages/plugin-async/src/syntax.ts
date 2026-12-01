@@ -94,35 +94,3 @@ export function isBuiltinGlobal(name: ts.Identifier, ctx: FileContext): boolean 
   const declaration = symbol === undefined ? undefined : ctx.types.declarationOf(symbol);
   return declaration !== undefined && !ctx.types.isOwnFile(declaration.file);
 }
-
-function declarationName(node: ts.Node): string | undefined {
-  if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
-    if (node.name !== undefined) return node.name.text;
-    return node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword) === true
-      ? "default"
-      : undefined;
-  }
-  if (ts.isExportAssignment(node)) return "default";
-  if (ts.isModuleDeclaration(node)) return ts.isIdentifier(node.name) ? node.name.text : undefined;
-  if (
-    ts.isMethodDeclaration(node) ||
-    ts.isMethodSignature(node) ||
-    ts.isPropertyDeclaration(node) ||
-    ts.isPropertySignature(node) ||
-    ts.isVariableDeclaration(node) ||
-    ts.isInterfaceDeclaration(node)
-  ) {
-    return ts.isIdentifier(node.name) ? node.name.text : undefined;
-  }
-  return undefined;
-}
-
-/** The declaration's path in the package's types: `["Client", "get"]`. */
-export function pathOf(node: ts.Node): string[] {
-  const names: string[] = [];
-  for (let at: ts.Node = node; !ts.isSourceFile(at); at = at.parent) {
-    const name = declarationName(at);
-    if (name !== undefined) names.unshift(name);
-  }
-  return names;
-}

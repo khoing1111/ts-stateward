@@ -84,14 +84,17 @@ function run(order: readonly (readonly [string, ReactSummary])[]): Finding[] {
     const rule = { "dependency-changes-every-render": dependencyChangesEveryRender }[key];
     const ruleId = `react/${key}`;
     rule.check(new Map(order), {
+      analyses: {},
       options: {
         memoProps: true,
         ignore: [],
         stableHooks: [],
         stableFunctions: [],
+        reactCompiler: false,
         severities: {},
       },
       read: () => undefined,
+      unstated: () => undefined,
       report(problem: {
         message: string;
         hint: string;

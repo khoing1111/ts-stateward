@@ -6,24 +6,25 @@ Every rule of every pack, grouped by pack. Each pack is its own package; the [pa
 
 **Core** rules are on in every preset. **Coverage** rules point at code whose types do not say
 enough for stateward to check it; they are info under `recommended` and errors under `strict`.
-**Add-on** rules stay off until you list their add-on in `addons`; the table shows their severity
-once it is listed. A rule marked (guess) judges from patterns in the code, not only from types, so
+**Convention** rules check a team convention, not a fact about the code: they stay off until the
+config sets `conventions: true` or names the rule under `rules`; a convention rule that reads only what the project states is on, and silent until the project states something. **Add-on** rules stay off until
+you list their add-on in `addons`. The table shows the severity of both once they are on. A rule marked (heuristic) judges from patterns in the code, not only from types, so
 it can be wrong and is never an error unless you make it one.
 
 ## [unions](../packs/unions.md)
 
 Every case of a union is handled, and its tag tells the cases apart. Package: `@stateward/plugin-unions`.
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
-| [non-exhaustive-switch](unions/non-exhaustive-switch.md) | a `switch` over a union that misses a case, or whose `default` handles a case nobody allowed | Every `switch` over a union handles every case: a `switch` without a `default` lists them all, and a `default` handles only the cases it allows, so a case added later is reported where it is not handled. | Core | error | error |
+| [non-exhaustive-switch](unions/non-exhaustive-switch.md) | a `switch` over a union that misses a case; with `conventions: true`, also a `default` that handles a case nobody allowed | A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled. | Core | error | error |
 | [ambiguous-discriminant](unions/ambiguous-discriminant.md) | a tag like `kind` that is `string` in one member, so a test on it does not pick a member | A tag like `kind` tells the members of a union apart only when every member gives it a literal; a member where it is `string` makes every test on it ambiguous. | Coverage | info | error |
 
 ## [records](../packs/records.md)
 
 Lookup tables and records keyed by a union have every key, once, under a type that names them. Package: `@stateward/plugin-records`.
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [ambiguous-table](records/ambiguous-table.md) | a lookup table typed `Record<string, V>` that says neither "all keys" nor "keys from outside" | A table typed `Record<string, V>` does not say whether its keys are fixed or come from outside, so a misspelt or missing key compiles and the read gives `undefined`. | Core | error | error |
 | [duplicate-key](records/duplicate-key.md) | the same key twice in a `new Map([...])` or `new Set([...])` written out in code | The same key twice in a `new Map([...])` or `new Set([...])` keeps only the last entry, so the first one has no effect. | Core | error | error |
@@ -34,16 +35,16 @@ Lookup tables and records keyed by a union have every key, once, under a type th
 
 An async failure is never lost: handlers catch their own, and state set before an await is set again when it fails. Package: `@stateward/plugin-async`.
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [handler-rejection-lost](async/handler-rejection-lost.md) | an async `onClick`, listener or timer callback whose failure is never caught | No code awaits an event handler or a timer callback, so its failure is an unhandled rejection the user never sees; a `catch` inside it can show the error. | Core | error | error |
-| [pending-state-stuck-on-failure](async/pending-state-stuck-on-failure.md) | a "loading" state set before an `await` that stays set when the call fails (guess) | When the awaited call fails, a state set to "loading" before it stays set and the spinner shows until reload; resetting it in `finally` prevents that. | Core | warning | warning |
+| [pending-state-stuck-on-failure](async/pending-state-stuck-on-failure.md) | a "loading" state set before an `await` that stays set when the call fails (heuristic) | When the awaited call fails, a state set to "loading" before it stays set and the spinner shows until reload; resetting it in `finally` prevents that. | Core | warning | warning |
 
 ## [react-context](../packs/react-context.md)
 
 Every context reader is under its Provider, defaults are real values, and Provider values keep their identity. Package: `@stateward/plugin-react-context`.
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [fake-default-value](react-context/fake-default-value.md) | a context created with a cast or `{}` as its default, such as `{} as Theme` or `null!` | Reports a context created with a cast or an empty object as its default (`{} as Theme`, `null!`): a component rendered outside the Provider reads that value, and its type says it is complete. | Coverage | info | error |
 | [provider-missing](react-context/provider-missing.md) | a component that reads a required context, rendered with no Provider above it | Reports a component that reads a required context and is rendered with no Provider of that context above it; the notes show the render path from the entry point. | Core | error | error |
@@ -55,33 +56,31 @@ Every context reader is under its Provider, defaults are real values, and Provid
 
 Errors are handled where they can happen: none ignored, none replaced in `finally`, no `Result` dropped. Package: `@stateward/plugin-errors`.
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [must-handle-error](errors/must-handle-error.md) | a call that can throw an error marked `@mustHandle`, with no code that handles or passes it on | An error marked `@mustHandle` needs a decision at each call, such as a message to the user; a call that neither catches it nor passes it on lets it reach the top. | Core | error | error |
 | [result-ignored](errors/result-ignored.md) | a `Result` dropped as a statement, after `void` or after `await` | A `Result` dropped as a statement discards its error, so a failed call looks the same as a successful one. | Core | error | error |
-| [result-unchecked](errors/result-unchecked.md) | a call that fails in its value (an RTK Query trigger, a Result) used as if it had worked (guess) | A call that returns its failure instead of throwing never reaches the `catch`; without a check, the code after it runs as if the call worked. | Core | warning | warning |
 | [throws-doc-mismatch](errors/throws-doc-mismatch.md) | a `@throws` tag that lists an error the function cannot throw, or misses one it can | Callers decide what to catch from `@throws`: a class it omits reaches them unhandled, and a class listed in excess asks them to handle a case that cannot happen. | Core | error | error |
-| [catch-hides-unexpected](errors/catch-hides-unexpected.md) | a `catch` that handles some error classes with `instanceof` and ignores the rest | A `catch` that tests some error classes and has no last branch ignores every other error, bugs included; rethrowing the rest keeps them visible. | Core | error | error |
+| [result-unchecked](errors/result-unchecked.md) | a call that fails in its value (an RTK Query trigger, a Result) used as if it had worked (heuristic) | A call that returns its failure instead of throwing never reaches the `catch`; without a check, the code after it runs as if the call worked. | Add-on `result-unchecked` | warning | warning |
 | [catch-misses-error](errors/catch-misses-error.md) | a `catch` that branches on error classes but misses one its `try` can throw | An error class the `try` can throw and the `catch` does not test goes to the generic branch, or is ignored; a branch for it, or a rethrow, handles it explicitly. | Core | error | error |
 | [finally-can-throw](errors/finally-can-throw.md) | a `finally` that calls something that can throw and replace the original error | An error thrown in `finally` replaces the error that was already thrown, so the report names the cleanup instead of the original cause. | Core | error | error |
-| [narrow-try](errors/narrow-try.md) | calls to your own code inside a `try` after the call it is for, so their bugs look like its failure | A bug in code inside a `try` meant for another call is caught and reported as that call's failure; moving the code after the `try` keeps the two apart. | Add-on `narrow-try` | warning | warning |
+| [catch-hides-unexpected](errors/catch-hides-unexpected.md) | a `catch` that handles some error classes with `instanceof` and ignores the rest | A `catch` that tests some error classes and has no last branch ignores every other error, bugs included; rethrowing the rest keeps them visible. | Add-on `catch-hides-unexpected` | error | error |
 | [render-throw-without-boundary](errors/render-throw-without-boundary.md) | a component that can throw a known error while rendering, with no error boundary above it | An error thrown while rendering, with no error boundary above the component, unmounts the whole React tree and leaves a blank page. | Core | warning | warning |
 
 ## [ownership](../packs/ownership.md)
 
-One owner per piece of shared state, per brand and per resource: others call the owner's functions, and what is started is released. Package: `@stateward/plugin-ownership`.
+One owner per piece of shared state and per brand: others call the owner's functions. Package: `@stateward/plugin-ownership`.
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [brand-built-outside-owner](ownership/brand-built-outside-owner.md) | a cast to a checked brand like `as Positive` outside the file that owns its check | A cast to a checked brand like `Positive` outside its check skips the validation the brand stands for, so the type promises more than the value holds. | Core | error | error |
-| [resource-not-released](ownership/resource-not-released.md) | a subscription, listener or connection stated to need releasing that is never released | A value with the release trait (a subscription, a listener, a connection) that a function starts and never releases keeps running, and the leak shows far from its cause. | Core | error | error |
 | [state-written-outside-owner](ownership/state-written-outside-owner.md) | shared module state changed by a file other than the one that declares it | When several modules change the same module-level state, each change must be read to know its value; one owning module with functions keeps that in one place. | Core | error | error |
 
 ## [reducers](../packs/reducers.md)
 
 A reducer reaches every state it declares and can leave every state it enters. Package: `@stateward/plugin-reducers`.
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [state-cannot-leave](reducers/state-cannot-leave.md) | a reducer state that nothing leaves and that is not marked final | A reducer state with no way out keeps the user there for good, such as a failed payment with no retry; marking it final records that this is intended. | Core | warning | warning |
 | [state-unreachable](reducers/state-unreachable.md) | a state of a reducer's union that no event can lead to | A reducer state that no event leads to is code that can never run, often a step that was planned and not written. | Core | error | error |
@@ -91,7 +90,7 @@ A reducer reaches every state it declares and can leave every state it enters. P
 
 Values that effects and memoized components depend on keep their identity; effects do not copy state, loop, leak or race; state updates see the latest state; flags do not stand in for one state. Package: `@stateward/plugin-react`.
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [effect-copies-derived-value](react/effect-copies-derived-value.md) | an effect that only copies a value computed from props or state into state | Copying a computed value into state in an effect adds a render that shows the old value first; computing it while rendering shows the new value at once. | Core | warning | warning |
 | [effect-loops](react/effect-loops.md) | an effect that sets, every time it runs, a state it depends on: a render loop | An effect that sets one of its own dependencies to a new value each time it runs triggers itself again, so the component renders without end. | Core | error | error |
@@ -99,6 +98,54 @@ Values that effects and memoized components depend on keep their identity; effec
 | [effect-response-race](react/effect-response-race.md) | an effect that calls a loader taking an `AbortSignal` and does not abort it in its cleanup | Without an abort in the cleanup, the response to an old request can arrive after a newer one and replace the newer data on screen. | Core | error | error |
 | [timer-runs-after-unmount](react/timer-runs-after-unmount.md) | a timer kept in a ref, never cleared on unmount, that navigates or calls out later | A timer kept in a ref and not cleared on unmount still runs after the component is gone, and can navigate or call out from a page the user left. | Core | warning | warning |
 | [dependency-changes-every-render](react/dependency-changes-every-render.md) | an effect or memo dependency that a hook in the project creates anew on every render | A dependency that a hook in the project creates on every render makes the effect or `useMemo` run on every render, and a `memo` child render every time. | Core | warning | warning |
-| [index-key-on-reordered-list](react/index-key-on-reordered-list.md) | `key={index}` on a list that is filtered, sorted or added to at the front (guess) | With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item. | Core | warning | warning |
+| [convention/index-key-on-reordered-list](react/convention/index-key-on-reordered-list.md) | `key={index}` on a list that is filtered, sorted or added to at the front (heuristic) | With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item. | Convention | warning | warning |
 | [closure-reads-stale-state](react/closure-reads-stale-state.md) | a timer, listener or callback that sets state from a value captured in an old render | A timer or listener created in an earlier render reads the state of that render; setting state from it overwrites newer values, which an updater avoids. | Core | warning | warning |
 | [state-copies-prop](react/state-copies-prop.md) | a state copied from a prop and kept in sync by an effect | A state that copies a prop, kept in sync by an effect, differs from the prop for one render after each change and can overwrite what the user typed. | Core | warning | warning |
+
+## [nestjs](../packs/nestjs.md)
+
+NestJS (experimental): what handlers receive and send, guards, provider scopes and config reads, checked against their types. Package: `@stateward/plugin-nestjs`.
+
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
+| --- | --- | --- | --- | --- | --- |
+| [config-type-mismatch](nestjs/config-type-mismatch.md) | a `ConfigService` read the validated config type does not back | A `ConfigService` read that the config's validated type does not back: `get<T>` with a `T` other than the type's, or, as info, a `get("KEY")` on an untyped `ConfigService`, which returns `any`. | Core | error | error |
+| [guard-ignores-class-decorator](nestjs/guard-ignores-class-decorator.md) | a controller decorator its guards read only from the handler | A metadata decorator on a NestJS controller class that every guard of its routes reads only from the handler (`reflector.get(KEY, context.getHandler())`): the routes run without it. | Core | error | error |
+| [convention/unauthenticated-route](nestjs/convention/unauthenticated-route.md) | a NestJS route that no stated authentication guard covers and that is not marked public | A NestJS route that no guard the project states as authenticating covers and that is not marked public. Also a public decorator the guard ignores, and `request.user` read on a route with no guard. | Convention | error | error |
+| [conversion-gives-wrong-value](nestjs/conversion-gives-wrong-value.md) | a DTO property whose conversion gives the wrong value | A DTO property whose conversion gives the wrong value: class-transformer turns `"false"` into `true` for a `boolean`, an empty query value into `0` for a `number`. | Core | error | error |
+| [input-type-mismatch](nestjs/input-type-mismatch.md) | a NestJS handler parameter whose declared type differs from what Nest passes | A NestJS handler parameter whose declared type differs from the value Nest passes: a string for a `number`, a body no pipe validates. | Core | error | error |
+| [optional-allows-null](nestjs/optional-allows-null.md) | `@IsOptional()` allows `null` for a property whose type does not include it | `@IsOptional()` on a property of a JSON body DTO whose type does not include `null`: `@IsOptional()` allows `null`. | Core | warning | warning |
+| [undeclared-fields-accepted](nestjs/undeclared-fields-accepted.md) | a `ValidationPipe` without `whitelist` | A `ValidationPipe` without `whitelist` that reads DTOs: a request can carry fields the DTO does not declare, and the handler gets them. | Core | error | error |
+| [validator-type-mismatch](nestjs/validator-type-mismatch.md) | a DTO property whose validators accept more than its type | A DTO property whose class-validator decorators accept values its type does not allow: `@IsString()` on `"draft" \| "paid"`, a property with no validator, a nested object without `@Type`. | Add-on `validator-type-mismatch` | error | error |
+| [shutdown-hooks-not-enabled](nestjs/shutdown-hooks-not-enabled.md) | an app with shutdown hooks that does not call `enableShutdownHooks()` | A NestJS app whose providers or modules have `onModuleDestroy`, `beforeApplicationShutdown` or `onApplicationShutdown`, and that does not call `enableShutdownHooks()`: on SIGTERM those hooks never run. | Core | error | error |
+| [singleton-becomes-request-scoped](nestjs/singleton-becomes-request-scoped.md) | a provider that must be a singleton made request-scoped by a dependency | A NestJS provider that must be a singleton (a Passport strategy, a class with `@Cron`, a gateway before NestJS 12, a class with lifecycle hooks, or one declared `Scope.DEFAULT`) that a request-scoped dependency makes request-scoped. | Core | error | error |
+| [stateful-singleton](nestjs/stateful-singleton.md) | a singleton provider whose methods keep state between calls | A NestJS provider that is one instance for all requests and whose methods keep state between calls: they set a field, change a collection the class creates, or write a module variable. | Add-on `stateful-singleton` | warning | warning |
+| [body-dropped-by-204](nestjs/body-dropped-by-204.md) | a handler with `@HttpCode(204)` that returns a value | A NestJS handler with `@HttpCode(204)` that returns a value: a 204 response has no body, so the value is never sent. | Core | warning | warning |
+| [delete-returns-404](nestjs/delete-returns-404.md) | a delete route that can answer 404 where deletes succeed on a missing resource | A `@Delete` route that can answer 404, in a project whose deletes succeed when the resource is already gone: turning on the add-on states that convention. | Add-on `delete-returns-404` | error | error |
+| [error-becomes-500](nestjs/error-becomes-500.md) | an error a route can throw that NestJS answers with 500 | An error a NestJS route handler can throw that is neither an `HttpException` nor caught by an exception filter of the route: NestJS answers it with 500 Internal Server Error. | Add-on `error-becomes-500` | error | error |
+
+## [typeorm](../packs/typeorm.md)
+
+TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data. Package: `@stateward/plugin-typeorm`.
+
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
+| --- | --- | --- | --- | --- | --- |
+| [timestamp-without-time-zone](typeorm/timestamp-without-time-zone.md) | a PostgreSQL `timestamp` column, whose value shifts with the reader's time zone | A PostgreSQL column of type `timestamp`, which stores no time zone: `type: "timestamp"`, and the date columns without a `type`. Its value shifts with the time zone of the process that reads it. | Core | warning | warning |
+| [synchronize-enabled](typeorm/synchronize-enabled.md) | a TypeORM data source with `synchronize: true`, which can drop columns on start | `synchronize: true` in the options of a TypeORM data source outside test files: TypeORM changes the schema to match the entities on every start, and drops columns they no longer declare, with their data. | Core | error | error |
+| [limit-counts-joined-rows](typeorm/limit-counts-joined-rows.md) | `.limit()` or `.offset()` on a query that joins a list, which counts joined rows | A query builder that joins a one-to-many or many-to-many relation and pages with `.limit()` or `.offset()`: SQL counts the joined rows, so a page holds fewer entities than asked. | Core | error | error |
+| [query-outside-transaction](typeorm/query-outside-transaction.md) | a query in a TypeORM transaction that does not use the transaction's manager | A query inside a TypeORM transaction that does not go through the transaction's manager: an injected repository, `dataSource.manager` or `dataSource.query`. It runs on another connection, so a rollback does not undo it. | Core | error | error |
+| [relation-not-loaded](typeorm/relation-not-loaded.md) | a relation read on an entity loaded without it, which is `undefined` | A relation property read on an entity that the same function loaded without that relation (no `relations` entry or join, not `eager`): TypeORM leaves it `undefined`, though its type says it is there. | Core | error | error |
+| [upsert-without-unique-constraint](typeorm/upsert-without-unique-constraint.md) | an `upsert` whose conflict columns have no unique constraint, which PostgreSQL rejects | An `upsert` or `.orUpdate()` whose conflict columns are not exactly the columns of a unique constraint, or an `orUpdate` given a property name for a column named otherwise: PostgreSQL rejects the statement. | Core | error | error |
+| [write-ignores-version-column](typeorm/write-ignores-version-column.md) | a write to a versioned entity that does not compare its `@VersionColumn` | A write to an entity with `@VersionColumn` that does not compare the version: a `save` of an entity loaded and changed without a pessimistic write lock, or an `update` whose condition has no version. A stale copy then overwrites newer changes. | Core | error | error |
+| [lost-update](typeorm/lost-update.md) | a column read, changed and saved without a lock, which a concurrent save overwrites (heuristic) | A column of an entity loaded without a lock, changed from its loaded value (`account.balance += amount`) and saved: a concurrent request that loaded the same row overwrites the change. | Add-on `lost-update` | warning | warning |
+| [query-in-loop](typeorm/query-in-loop.md) | a read query in a loop over another query's rows (N+1 queries) (heuristic) | A read query in a loop over the result of another query, filtered by each item: one query per item (N+1 queries) where one query with `In(…)` or a join would do. | Add-on `query-in-loop` | warning | warning |
+| [unstable-page-order](typeorm/unstable-page-order.md) | a paged TypeORM query with no order, or an order that does not end with a unique column | A TypeORM query that returns a page (`take`, `skip`, `limit` or `offset`) with no order, or with an order whose last column is not unique: the database returns rows in no fixed order, so pages can repeat or skip rows. | Add-on `unstable-page-order` | warning | warning |
+| [where-condition-dropped](typeorm/where-condition-dropped.md) | a TypeORM query whose `where` loses a condition when a value is `undefined` or `null`, or has none when an array is empty | A `find` or `findOneBy` whose `where` has a value that can be `undefined` or `null`, or is an array that can be empty: TypeORM drops that condition, so the query matches more rows than written, up to every row of the table. | Add-on `where-condition-dropped` | error | error |
+
+## [node](../packs/node.md)
+
+Node and TypeScript backends (experimental): calls that are not given the `AbortSignal` in scope, and external data used as a type without validation. Package: `@stateward/plugin-node`.
+
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
+| --- | --- | --- | --- | --- | --- |
+| [abort-signal-not-passed](node/abort-signal-not-passed.md) | a call that accepts an `AbortSignal` and is not given the one in scope | A function that has an `AbortSignal` calls a function that accepts one without passing it: cancelling the function does not stop that call. | Add-on `abort-signal-not-passed` | warning | warning |
+| [external-data-not-validated](node/external-data-not-validated.md) | external data used as a type without validation | External data (`JSON.parse`, a `fetch` response's `json()`, `process.env`, and package values the config's `facts` state as `external`) used as a type without a type guard, an assertion function or a parser: nothing checks it when the program runs. By default only type assertions are reported. | Add-on `external-data-not-validated` | warning | warning |

@@ -1,6 +1,5 @@
 import { createContext, type Context } from "react";
 export type Owned<T = unknown> = T & { readonly "__guarantee:owned"?: true };
-export type Release<T = unknown> = T & { readonly "__guarantee:release"?: true };
 export type OpenUnion<T = unknown> = T & { readonly "__guarantee:open-union"?: true };
 export type Stable<T = unknown> = T & { readonly "__guarantee:stable"?: true };
 export type SingleProvider<T = unknown> = T & { readonly "__guarantee:single-provider"?: true };

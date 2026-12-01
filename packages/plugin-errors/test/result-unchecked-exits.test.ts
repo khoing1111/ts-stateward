@@ -3,10 +3,13 @@ import { describe, expect, it } from "vitest";
 import ts from "@stateward/core/typescript";
 import { typeErrors } from "@stateward/core/testing";
 import type { Finding } from "@stateward/core";
-import { checkOnly, exampleBlocks, fixture, inCopy, says, shown } from "./helpers.js";
+import { checkWith, exampleBlocks, fixture, inCopy, says, shown } from "./helpers.js";
 import type { Replacement } from "./helpers.js";
 
 const RULE = "result-unchecked";
+/** The second way a "not checked" test gives: the options that name what a test means. */
+const UNREAD_WAY =
+  "- or, if a name the `if` tests says the call failed or worked (`isError`, `isFailure(result)`), list it in the rule's `failureNames` or `successNames` option";
 const EXITS = fixture(`${RULE}/exits`);
 
 /** Fills the `…` of a stop (`{ … }`) with a return the function can make: they all return a string. */
@@ -115,7 +118,8 @@ function ways(finding: Finding): readonly (readonly Replacement[])[] {
   ];
 }
 
-const all = checkOnly(EXITS, RULE);
+// The fixture tests an `isError` it destructures: the option says what it means.
+const all = checkWith(EXITS, RULE, ["warning", { failureNames: ["isError"] }]);
 const found = all.filter((one) => one.kind === "problem");
 
 describe(`errors/${RULE}: the stop fits the function and the \`try\` (value)`, () => {
@@ -179,7 +183,9 @@ describe(`errors/${RULE}: the stop fits the function and the \`try\` (value)`, (
       for (const replacements of options) {
         inCopy(EXITS, replacements, (copy) => {
           expect(typeErrors(copy)).toBe("");
-          const left = checkOnly(copy, RULE).map((one) => one.message);
+          const left = checkWith(copy, RULE, ["warning", { failureNames: ["isError"] }]).map(
+            (one) => one.message,
+          );
           expect({ finding: finding.message, hint: finding.hint, left: left.length }).toEqual({
             finding: finding.message,
             hint: finding.hint,
@@ -198,7 +204,11 @@ describe(`errors/${RULE}: a check it cannot read`, () => {
       says(
         "value.ts",
         "not checked: whether the `if` tests that `saveSettings(…)` failed: it does not test the result itself",
-        'test the result itself, as in `if ("error" in result) { … }`, so the check can be followed',
+        [
+          "one of",
+          '- test the result itself, as in `if ("error" in result) { … }`, so the check can be followed',
+          UNREAD_WAY,
+        ].join("\n"),
       ),
     ]);
     expect(unknown[0]?.hint).not.toContain("return;");

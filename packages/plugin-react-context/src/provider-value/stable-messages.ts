@@ -17,6 +17,8 @@ const IS: Record<Why, string> = {
   context: "the value of a context not stated `Stable`",
   value: "read from a value that can change",
   hook: "the result of a hook of the project",
+  "package-hook":
+    "the result of a package's hook whose documentation does not say it keeps its identity",
 };
 
 /** "`user` (state), `size` (a prop)". */
@@ -68,6 +70,16 @@ export function notStable(context: string, why: Unstable): { message: string; hi
         hint: `add the dependency list as the second argument of ${code(why.hook)}, with only values that never change`,
       };
     case "changes":
+      if (why.why === "package-hook") {
+        return {
+          message: `${code(context)} is stated \`Stable\`, but its value comes from ${code(why.name)}, a package's hook not documented as stable`,
+          hint: [
+            "one of",
+            "- build the value in the Provider's component from setters, a `dispatch`, refs, module constants, or `useMemo` over them",
+            ALTERNATIVE(context),
+          ].join("\n"),
+        };
+      }
       if (why.why === "hook") {
         return {
           message: `${code(context)} is stated \`Stable\`, but its value comes from ${code(why.name)}, a hook of the project that stateward does not follow`,
@@ -106,6 +118,7 @@ export function whyNote(why: Unstable): string {
         context: `${code(why.name)} is the value of a context not stated \`Stable\``,
         value: `${code(why.name)} is read from a value that can change`,
         hook: `${code(why.name)} is the result of a hook of the project: it can change`,
+        "package-hook": `${code(why.name)} is the result of a package's hook: its documentation does not say it keeps its identity`,
       }[why.why];
     case "stale":
       return `${code(why.read.name)} is ${IS[why.read.why]}, and the ${code(why.hook)} does not list it${why.read.via === undefined ? "" : ` (read through ${code(why.read.via)})`}`;

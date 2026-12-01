@@ -8,8 +8,8 @@ import type { MessagePort } from "node:worker_threads";
 import { createJiti } from "jiti";
 import { configLocalImports, foreignTypeScriptWarnings } from "./implementation.js";
 import { parseConfig } from "./config.js";
-import { renamedIdsIn } from "./renamed.js";
-import { RuleDeclarationError, RuleLoadError, loadRules } from "./lazy.js";
+import { keyLine, quotedIdLine } from "./renamed.js";
+import { RuleDeclarationError, RuleLoadError, RuleReadsError, loadRules } from "./lazy.js";
 import type { Config, ParseResult } from "./types.js";
 import { CONFIG_FILE_NAMES, CONFIG_FILE_PATTERN } from "./vocabulary.js";
 
@@ -227,19 +227,24 @@ export async function loadConfigFile(
     };
   }
   // The first line that names each old rule id, for the notice that says where to rename it.
-  const places = renamedIdsIn(readFileSync(configFile, "utf8"));
+  const text = readFileSync(configFile, "utf8");
   const parsed = parseConfig(
     exported,
     path.dirname(configFile),
     path.basename(configFile),
-    (id) => places.find((place) => place.before === id)?.line,
+    (id) => quotedIdLine(text, id),
+    (name, entry) => keyLine(text, name, entry),
   );
   if (!parsed.ok) return { ok: false, errors: parsed.errors.map((e) => `${configFile}: ${e}`) };
   // The rules that are on are loaded now, so a check can run them; the rest never load.
   try {
     await loadRules(parsed.value);
   } catch (error) {
-    if (error instanceof RuleLoadError || error instanceof RuleDeclarationError) {
+    if (
+      error instanceof RuleLoadError ||
+      error instanceof RuleDeclarationError ||
+      error instanceof RuleReadsError
+    ) {
       return { ok: false, errors: [`${configFile}: ${error.message}`] };
     }
     throw error;

@@ -9,8 +9,7 @@ import type { CliEnv, ExitCode } from "../src/main.js";
  * A project with three `RequiredContext`s: `ThemeContext`, proven for two readers; `AuthContext`,
  * read by `<Profile>` with no Provider above it; and `LocaleContext`, read by nothing. Two
  * `Owned` values: `settings`, changed only by its own module; `session`, changed by `toolbar.ts`.
- * And `watchFeed`, stated `Release`, whose one caller hands what it returns on. `StoreContext`,
- * stated `SingleProvider` and `Stable`, provided once with a module constant; `ModeContext`, stated
+ * `StoreContext`, stated `SingleProvider` and `Stable`, provided once with a module constant; `ModeContext`, stated
  * `Stable`, provided with state in another file.
  */
 const fixture = fileURLToPath(new URL("fixtures/guarantees", import.meta.url));
@@ -82,12 +81,6 @@ describe("stateward guarantees", { timeout: 30_000 }, () => {
         "  stated by the project's marker",
         "  unused: no reader, so nothing to prove; use it or drop the marker",
         "",
-        "watchFeed: Release  src/feed.ts:3",
-        "  stated by the project's marker",
-        "  proven for 1 caller",
-        "  callers:",
-        "    feed.ts  src/feed.ts:9",
-        "",
         "session: Owned<{ user: string | null }>  src/session.ts:3",
         "  stated by the project's marker",
         "  not proven: 1 error",
@@ -122,7 +115,7 @@ describe("stateward guarantees", { timeout: 30_000 }, () => {
         "  Providers:",
         "    <ModeContext.Provider>  src/Providers.tsx:13",
         "",
-        "9 guarantees: 5 proven, 3 not proven, 1 unused. `stateward check` shows each error with the path to it.",
+        "8 guarantees: 4 proven, 3 not proven, 1 unused. `stateward check` shows each error with the path to it.",
         "",
       ].join("\n"),
     );
@@ -188,21 +181,6 @@ describe("stateward guarantees", { timeout: 30_000 }, () => {
           unchecked: [],
           covers: "readers",
           covered: [],
-        },
-        {
-          guarantee: "release",
-          source: { kind: "marker" },
-          marker: "Release",
-          name: "watchFeed",
-          file: "src/feed.ts",
-          line: 3,
-          rule: "ownership/resource-not-released",
-          status: "proven",
-          errors: [],
-          ignored: [],
-          unchecked: [],
-          covers: "callers",
-          covered: [{ name: "feed.ts", file: "src/feed.ts", line: 9 }],
         },
         {
           guarantee: "owned",
@@ -296,7 +274,7 @@ describe("stateward guarantees", { timeout: 30_000 }, () => {
           covered: [{ name: "<ModeContext.Provider>", file: "src/Providers.tsx", line: 13 }],
         },
       ],
-      summary: { proven: 5, unproven: 3, unchecked: 0, unused: 1, off: 0 },
+      summary: { proven: 4, unproven: 3, unchecked: 0, unused: 1, off: 0 },
     });
   });
 
@@ -316,14 +294,14 @@ describe("stateward guarantees", { timeout: 30_000 }, () => {
     expect(stdout).toContain(
       "ThemeContext: RequiredContext<Theme>  src/contexts.ts:6\n  stated by the project's marker\n  not checked: react-context/provider-missing is not on: turn it on in the config, or with `stateward next`\n",
     );
-    expect(stdout).toContain("9 guarantees: 0 proven, 9 not checked.");
+    expect(stdout).toContain("8 guarantees: 0 proven, 8 not checked.");
     expect(code).toBe(0);
   });
 
   it("says when the project states no guarantee", async () => {
     const { code, stdout } = await run(["guarantees"], path.join(scratchRoot, "recommended"));
     expect(stdout).toBe(
-      "No guarantee is stated in this project.\nA guarantee is a trait the code states, such as `RequiredContext` (the react-context pack), `Owned` or `Release` (the ownership pack): stateward then proves it everywhere. See docs/user/guarantees.md.\n",
+      "No guarantee is stated in this project.\nA guarantee is a trait the code states, such as `RequiredContext` (the react-context pack), `Owned` (the ownership pack): stateward then proves it everywhere. See docs/user/guarantees.md.\n",
     );
     expect(code).toBe(0);
   });

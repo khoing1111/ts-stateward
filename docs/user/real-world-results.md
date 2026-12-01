@@ -58,7 +58,9 @@ The add-ons, which are off by default:
 
 Removed in 1.1 after these measurements: `errors/catch-without-intent` (0 of 31 right on these
 projects, 0 of 14 on two more apps), `records/keyed-maps-out-of-sync` (1 of 8 right) and
-`react/flags-allow-impossible-combos` (16 right, 10 wrong).
+`react/flags-allow-impossible-combos` (16 right, 10 wrong). Removed later: `errors/narrow-try`,
+whose share of right findings followed the project's style (26% to 96% on other projects), not
+the rule.
 
 Every wrong finding that could be fixed was fixed, each with a test made from the code that caused
 it.

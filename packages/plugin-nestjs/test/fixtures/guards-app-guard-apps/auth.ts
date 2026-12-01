@@ -1,0 +1,18 @@
+import { CanActivate, ExecutionContext, Injectable, Module } from "@nestjs/common";
+import { APP_GUARD } from "@nestjs/core";
+
+/** A guard the project states as authenticating: `__authenticates`. */
+export type AuthenticationGuard = { readonly __authenticates?: true } & object;
+
+@Injectable()
+export class SessionGuard implements CanActivate, AuthenticationGuard {
+  canActivate(context: ExecutionContext): boolean {
+    const request = context.switchToHttp().getRequest<{ user?: unknown }>();
+    request.user = { id: "1" };
+    return true;
+  }
+}
+
+// The guard is global for the apps whose module graph holds this module.
+@Module({ providers: [{ provide: APP_GUARD, useClass: SessionGuard }] })
+export class AuthModule {}

@@ -10,7 +10,9 @@ export const RULES = {
         "A `catch` that tests some error classes and has no last branch ignores every other error, bugs included; rethrowing the rest keeps them visible.",
       summary: "a `catch` that handles some error classes with `instanceof` and ignores the rest",
       defaultSeverity: "error",
-      tier: "core",
+      tier: "addon",
+      addon: "catch-hides-unexpected",
+      offByDefault: { since: "1.3", right: 4, checked: 7 },
       group: "catch",
       options: {
         restUsesError: {
@@ -152,20 +154,6 @@ export const RULES = {
       listUnknowns: true,
     },
   },
-  "narrow-try": {
-    kind: "project",
-    meta: {
-      description:
-        "A bug in code inside a `try` meant for another call is caught and reported as that call's failure; moving the code after the `try` keeps the two apart.",
-      summary:
-        "calls to your own code inside a `try` after the call it is for, so their bugs look like its failure",
-      defaultSeverity: "warning",
-      tier: "addon",
-      addon: "narrow-try",
-      group: "catch",
-      needsJsDoc: true,
-    },
-  },
   "result-ignored": {
     kind: "file",
     meta: {
@@ -205,9 +193,25 @@ export const RULES = {
       summary:
         "a call that fails in its value (an RTK Query trigger, a Result) used as if it had worked",
       defaultSeverity: "warning",
-      tier: "core",
+      tier: "addon",
+      addon: "result-unchecked",
+      offByDefault: { since: "1.3", right: 0, checked: 5 },
       group: "callers",
       heuristic: true,
+      options: {
+        failureNames: {
+          kind: "strings",
+          default: [],
+          description:
+            "Names (or globs like isErr*) that are true when the call failed, besides the result's own `error`: a property of the result (`isError`), or a function called with it (`isFailure(result)`). Its type does not say what such a name means.",
+        },
+        successNames: {
+          kind: "strings",
+          default: [],
+          description:
+            "Names (or globs) that are true when the call worked, besides the result's own `data`, `ok` and `success`: a property of the result (`isSuccess`, `value`), or a function called with it (`isOk(result)`).",
+        },
+      },
     },
   },
 } as const satisfies Readonly<Record<string, RuleDeclaration>>;

@@ -2,8 +2,8 @@
 
 TypeScript does not track what a function can throw. A `catch (e)` gets `unknown`, and the compiler
 reports nothing when a new error starts reaching it. The errors pack infers what each function can
-throw from the code, its `@throws` tags and the packages it calls, and shows the result in the
-editor and in `check`.
+throw from the code, its `@throws` tags and the `facts` of the packages it calls, and shows the
+result in the editor and in `check`.
 
 ## What it shows
 
@@ -77,15 +77,47 @@ appear after the first project check. To hide them, set `stateward.inlayHints.th
 For each call, stateward takes the first source that answers:
 
 1. **Your code.** It follows what each function throws through the functions it calls, across
-   files: `throw new X()`, rethrows, and what a `catch` lets through.
+   files: `throw new X()`, rethrows, and what a `catch` lets through. A `throw` no value reaches
+   is not counted: the `default` of a `switch` whose cases cover every value of its type, a
+   `throw` after `if` statements that return for every value, or one that names a value
+   TypeScript has narrowed to `never`.
 2. **Your `@throws` tags.** `/** @throws {NotFoundError} */` on a function, also on one declared
-   without a body (`declare function`, a `.d.ts` in your project).
-3. **Your config's `facts`**, for a package that does not say:
-   `facts: { axios: { get: { throws: ["AxiosError"] } } }`.
-4. **The package**: `@throws` tags in its `.d.ts`, or its JavaScript, read the same way as your
-   code.
-5. **Unknown** otherwise. stateward reports it as unknown and does not guess. `npx stateward deps`
-   lists the library calls still unknown, so that `facts` can be added for the ones that matter.
+   without a body (`declare function`, a `.d.ts` of the same package as the calling file).
+3. **Your config's `facts`**, for a package's function:
+   `facts: { axios: { "@versions": "^1.7.0", get: { throws: ["AxiosError"] } } }`. An error class
+   of the package takes `extends`, so its parents can be followed:
+   `{ QueryFailedError: { extends: "TypeORMError" } }`. `"@versions"` is optional: with it, the
+   lines apply only to a project that runs a version in that range, and a call they name is
+   "not checked" in any other.
+4. **The facts a pack ships**, in the same shape; your config's line for the same function wins.
+5. **Unknown** otherwise: "its errors are not stated". A package is known by its types, the
+   pack's model and your `facts`; its code is not read, and neither are the doc comments of its
+   declarations (a `@throws` in its `.d.ts` is not a promise to the caller). A package without
+   types gives "not checked" too. stateward does not guess: the hint gives the `facts` line to
+   add, and `npx stateward deps` lists the library calls still unknown.
+
+`throws` states what a call throws synchronously, and `rejects` what the promise it returns
+rejects with. A line of the other kind does not settle the call, and the config warns with the
+kind that fits.
+
+## What the rules check, and what they leave out
+
+stateward checks the code you own, where it can read every path, and knows a package only by
+what it promises. A rule reports what it is sure of, from your code, your `@throws` tags, your
+`facts` and the facts the packs ship. A package call whose errors no line states is left out of
+the answer: it does not make the place "not checked", and it is not guessed.
+
+- `nestjs/error-becomes-500` judges a route on the errors it knows. The routes that call package
+  functions whose errors are not stated are counted in one line at the end of the run, such as
+  "12 places call package functions whose errors are not stated
+  (nestjs/error-becomes-500 12); `stateward coverage --facts` lists them". The JSON output always gives
+  the count as `unstated`, `0` included. The rule's option `unstatedCalls: "not-checked"` makes each such route
+  "not checked" instead.
+- `catch-misses-error` reports the classes a `catch` misses among those it knows; a package call
+  whose errors are not stated adds a note to the finding, not a "not checked".
+- `throws-doc-mismatch` keeps a `@throws` tag true, which is a guarantee you state: a package call
+  whose errors are not stated stops its proof, so it stays "not checked" there, with the line to
+  add.
 
 ## State your intent
 

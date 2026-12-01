@@ -665,7 +665,7 @@ export class RenderScope {
       return STABLE;
     }
     if (!this.types.isOwnFile(declaration.file)) {
-      return this.packageValue(declaration.file, symbol.name);
+      return this.packageValue(declaration);
     }
     const source = `${shorten(unwrapped(node.expression).getText(this.sourceFile), 30)}(${
       node.arguments.length > 0 ? "…" : ""
@@ -685,7 +685,7 @@ export class RenderScope {
     // given another name (`const useAppDispatch: () => AppDispatch = useDispatch`), is the
     // package's, like the package's own hooks.
     const made = this.madeByPackage(declaration.node, MAX_ALIASES);
-    if (made !== undefined) return this.packageValue(made.file, made.name);
+    if (made !== undefined) return this.packageValue(made);
     // A function handed in (a prop, a parameter) is the caller's: not followed.
     const callee = unwrapped(node.expression);
     const base = ts.isPropertyAccessExpression(callee) ? callee.expression : callee;
@@ -699,9 +699,10 @@ export class RenderScope {
   }
 
   /** What a package's function returns: the same value each render when the package says so. */
-  private packageValue(file: string, name: string): Value {
-    const owner = this.types.packageOf(file);
-    return owner !== undefined && packageHookValue(owner, name) === "stable" ? STABLE : EXTERNAL;
+  private packageValue(declared: { readonly node: ts.Node }): Value {
+    return packageHookValue(this.types, this.sourceFile.fileName, declared) === "stable"
+      ? STABLE
+      : EXTERNAL;
   }
 
   /**
@@ -711,7 +712,7 @@ export class RenderScope {
    * `export const { useGetQuery } = api` with `const api = createApi(…)`. Undefined when the
    * chain does not start at a package (`depth` stops a long or circular chain).
    */
-  private madeByPackage(node: ts.Node, depth: number): { file: string; name: string } | undefined {
+  private madeByPackage(node: ts.Node, depth: number): { file: string; node: ts.Node } | undefined {
     if (depth <= 0) return undefined;
     let declaration: ts.Node = node;
     if (ts.isBindingElement(node)) {
@@ -733,7 +734,7 @@ export class RenderScope {
     const symbol = this.types.symbolAt(root);
     const found = symbol === undefined ? undefined : this.types.declarationOf(symbol);
     if (symbol === undefined || found === undefined) return undefined;
-    if (!this.types.isOwnFile(found.file)) return { file: found.file, name: symbol.name };
+    if (!this.types.isOwnFile(found.file)) return found;
     return this.madeByPackage(found.node, depth - 1);
   }
 

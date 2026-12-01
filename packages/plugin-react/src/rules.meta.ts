@@ -31,13 +31,19 @@ export const RULES = {
           kind: "strings",
           default: [],
           description:
-            "Your hooks (names or globs like use*Store) whose every returned value is the same each render. `react/effect-response-race` reads this list too; a name here is also the hook the advice for a handler on a `memo` child suggests.",
+            "Your hooks (names or globs like use*Store) whose every returned value is the same each render. `react/effect-response-race` reads this list too, and there an entry can name one member of a hook's result (`use*Query.refetch`, `use*Mutation[0]`); this rule reads only entries that name no member. A name here is also the hook the advice for a handler on a `memo` child suggests.",
         },
         stableFunctions: {
           kind: "strings",
           default: [],
           description:
             "Your memoized functions (names or globs like bind*Handlers) that return the same value for the same arguments.",
+        },
+        reactCompiler: {
+          kind: "boolean",
+          default: false,
+          description:
+            "The React Compiler builds this project: it memoizes the values a component and its hooks create, so they keep their identity and nothing is reported. stateward does not read the build config.",
         },
         severities: {
           kind: "severities",
@@ -130,9 +136,9 @@ export const RULES = {
         },
         subscribeMethods: {
           kind: "strings",
-          default: ["subscribe", "on"],
+          default: [],
           description:
-            "Methods that start a subscription and return a way to stop it (an unsubscribe function or object).",
+            "Methods of your code or a package that start a subscription and return a way to stop it (an unsubscribe function or object): `subscribe`, `on`…",
         },
         timeouts: {
           kind: "boolean",
@@ -176,7 +182,7 @@ export const RULES = {
           kind: "strings",
           default: [],
           description:
-            "Hooks (names or globs) whose values keep their identity; this rule also reads the `stableHooks` of `react/dependency-changes-every-render`, so set it there once.",
+            "Hooks (names or globs) whose values keep their identity, or one member of their result (`use*Query.refetch`, `use*Mutation[0]`); this rule also reads the `stableHooks` of `react/dependency-changes-every-render`, so set it there once.",
         },
       },
       sharedOptions: { stableHooks: "dependency-changes-every-render" },
@@ -209,21 +215,21 @@ export const RULES = {
       options: {
         listenerMethods: {
           kind: "strings",
-          default: ["addEventListener", "on", "once", "subscribe", "addListener"],
+          default: [],
           description:
-            "Methods that keep a function to call later, like a listener (add your event bus's `listen`…).",
+            "Methods of your code or a package that keep a function to call later, like a listener (`on`, `subscribe`, your event bus's `listen`…). The platform's `addEventListener` is always read.",
         },
       },
     },
   },
-  "index-key-on-reordered-list": {
+  "convention/index-key-on-reordered-list": {
     kind: "file",
     meta: {
       description:
         "With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item.",
       summary: "`key={index}` on a list that is filtered, sorted or added to at the front",
       defaultSeverity: "warning",
-      tier: "core",
+      tier: "convention",
       group: "render",
       needsTypes: { library: "React", modules: ["react"] },
       heuristic: true,

@@ -28,7 +28,12 @@ export type PlanRow = {
 
 export type Plan = { rules: readonly PlanRow[] };
 
-const TIER_RANK: Readonly<Record<RuleTier, number>> = { core: 0, coverage: 1, addon: 2 };
+const TIER_RANK: Readonly<Record<RuleTier, number>> = {
+  core: 0,
+  coverage: 1,
+  convention: 2,
+  addon: 3,
+};
 
 type Candidate = Omit<PlanRow, "order"> & { packIndex: number };
 
@@ -48,7 +53,7 @@ function compareCandidates(a: Candidate, b: Candidate): number {
 }
 
 /**
- * The suggested order: core rules, then coverage, then add-ons; within a tier the fewest findings
+ * The suggested order: core rules, then coverage, then convention rules, then add-ons; within a tier the fewest findings
  * first (a rule with nothing to fix costs nothing to turn on, and a big one never comes first:
  * beta feedback), then the most quick fixes, then the pack order of
  * the config, then the rule id. `result` must come from a run of the `all` selection. Rules the

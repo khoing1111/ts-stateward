@@ -54,7 +54,8 @@ describe("unions", () => {
   });
 
   it.each(EXPECTED)("%s reports at its preset severity", (key, _default, _tier, severity) => {
-    const { findings } = checkFixture(fixture(`${key}/flagged`), [unions()], {}, ADDONS);
+    // The flagged switches have a `default`: that kind is checked with `conventions: true`.
+    const { findings } = checkFixture(fixture(`${key}/flagged`), [unions()], {}, ADDONS, true);
     const own = findings.filter((finding) => finding.ruleId === `unions/${key}`);
     expect(own.length).toBeGreaterThan(0);
     expect(

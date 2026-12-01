@@ -33,9 +33,9 @@ One rule's severity (`error`, `warning`, `info` or `off`), and its options, go u
 
 ```ts
 rules: {
-  "react-context/provider-missing": "warning",
+  "react-context/fake-default-value": "warning",
   // a severity and options; this option is at its default, the rule's page lists them all
-  "react-context/fake-default-value": ["info", { ignore: [] }],
+  "react-context/provider-value-changes-every-render": ["error", { reactCompiler: false }],
 },
 ```
 
@@ -57,7 +57,7 @@ Every key of the config: [config.md](https://github.com/khoing1111/ts-stateward/
 
 ## Rules
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [fake-default-value](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/react-context/fake-default-value.md) | a context created with a cast or `{}` as its default, such as `{} as Theme` or `null!` | Reports a context created with a cast or an empty object as its default (`{} as Theme`, `null!`): a component rendered outside the Provider reads that value, and its type says it is complete. | Coverage | info | error |
 | [provider-missing](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/react-context/provider-missing.md) | a component that reads a required context, rendered with no Provider above it | Reports a component that reads a required context and is rendered with no Provider of that context above it; the notes show the render path from the entry point. | Core | error | error |
@@ -67,8 +67,9 @@ Every key of the config: [config.md](https://github.com/khoing1111/ts-stateward/
 
 **Core** rules are on in every preset. **Coverage** rules point at code whose types do not say
 enough for stateward to check it; they are info under `recommended` and errors under `strict`.
-**Add-on** rules stay off until you list their add-on in `addons`; the table shows their severity
-once it is listed. A rule marked (guess) judges from patterns in the code, not only from types, so
+**Convention** rules check a team convention, not a fact about the code: they stay off until the
+config sets `conventions: true` or names the rule under `rules`; a convention rule that reads only what the project states is on, and silent until the project states something. **Add-on** rules stay off until
+you list their add-on in `addons`. The table shows the severity of both once they are on. A rule marked (heuristic) judges from patterns in the code, not only from types, so
 it can be wrong and is never an error unless you make it one.
 
 Each rule's page shows an example with what stateward prints for it, the fix, why it matters, what it misses, and its options. The pack's page: [docs/packs/react-context.md](https://github.com/khoing1111/ts-stateward/blob/main/docs/packs/react-context.md). Every pack's rules: [the rules index](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/README.md).

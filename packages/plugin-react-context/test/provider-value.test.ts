@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import type { Finding, RuleConfig } from "@stateward/core";
 import { checkFixture, expectMessageStandard } from "@stateward/core/testing";
 import { reactContext } from "../src/index.js";
@@ -254,10 +254,24 @@ const STORE: Shown[] = [
   },
 ];
 
+/**
+ * A finding as the rule gives it: a value that is new each render also names the React Compiler's
+ * way (`reactCompiler: true`); a context stated `Stable` is proven from the code, so its findings
+ * do not.
+ */
+function withCompiler(finding: Shown): Shown {
+  if (finding.message.includes("is stated `Stable`")) return finding;
+  const way = "- or, if the React Compiler compiles this file, set `reactCompiler: true`";
+  const hint = finding.hint.startsWith("one of\n")
+    ? `${finding.hint}\n${way}`
+    : `one of\n- ${finding.hint}\n${way}`;
+  return { ...finding, hint };
+}
+
 describe("react-context/provider-value-changes-every-render", () => {
   it("reports an inline or local value given to a Provider, with the memoized code to write", () => {
     const dir = fixture("plain");
-    expect(shown(dir, check(dir))).toEqual(PLAIN);
+    expect(shown(dir, check(dir))).toEqual(PLAIN.map(withCompiler));
   });
 
   it("`ignore`: a context named there is not reported", () => {
@@ -268,17 +282,76 @@ describe("react-context/provider-value-changes-every-render", () => {
 
   it("holds a context stated Stable to a value that never changes: anything else is an error", () => {
     const dir = fixture("stable");
-    expect(shown(dir, check(dir))).toEqual([...STABLE, ...STORE]);
+    expect(shown(dir, check(dir))).toEqual([...STABLE, ...STORE].map(withCompiler));
   });
 
-  it("is silent when the project uses the React Compiler, except for a context stated Stable", () => {
-    // The compiler keeps a literal by what it reads: one that reads state still changes.
+  it("reads the React Compiler from the config, never from package.json; a context stated Stable is proven from the code", () => {
     const dir = fixture("compiled");
-    expect(shown(dir, check(dir)).map((finding) => [finding.file, finding.message])).toEqual([
+    const messages = (rules: Record<string, RuleConfig> = {}): string[][] =>
+      shown(dir, check(dir, rules)).map((finding) => [finding.file, finding.message]);
+    // The fixture's package.json depends on babel-plugin-react-compiler: that says nothing.
+    expect(messages().map(([file]) => file)).toContain("ThemeProvider.tsx");
+    expect(messages({ [RULE]: ["error", { reactCompiler: true }] })).toEqual([
       [
         "Stable.tsx",
-        "`ActionsContext` is stated `Stable`, but its value changes when `items` changes",
+        "`ActionsContext` is stated `Stable`, but its value is a new object every render",
       ],
+      [
+        "Stable.tsx",
+        "`ActionsContext` is stated `Stable`, but its value is a new object every render",
+      ],
+    ]);
+  });
+});
+
+describe("react-context/provider-value-changes-every-render: what a package's documentation states", () => {
+  const dirs: string[] = [];
+
+  /** A project on react-redux at `version` whose Provider of a stated `Stable` context gives `dispatch`. */
+  function project(version: string): string {
+    const stable = fixture("stable");
+    const dir = mkdtempSync(path.join(fileURLToPath(new URL(".", import.meta.url)), ".redux-"));
+    dirs.push(dir);
+    cpSync(path.join(stable, "tsconfig.json"), path.join(dir, "tsconfig.json"));
+    cpSync(path.join(stable, "guarantees.ts"), path.join(dir, "guarantees.ts"));
+    const lib = path.join(dir, "node_modules", "react-redux");
+    mkdirSync(lib, { recursive: true });
+    writeFileSync(
+      path.join(lib, "package.json"),
+      `{ "name": "react-redux", "version": "${version}", "types": "index.d.ts" }\n`,
+    );
+    writeFileSync(
+      path.join(lib, "index.d.ts"),
+      "export declare function useDispatch(): (action: { type: string }) => void;\n",
+    );
+    writeFileSync(
+      path.join(dir, "Actions.tsx"),
+      [
+        'import { createContext, type Context, type ReactNode } from "react";',
+        'import { useDispatch } from "react-redux";',
+        'import type { Stable } from "./guarantees.js";',
+        "",
+        "type Dispatch = (action: { type: string }) => void;",
+        "export const DispatchContext: Context<Dispatch | null> & Stable = createContext<Dispatch | null>(null);",
+        "",
+        "export function DispatchProvider({ children }: { children: ReactNode }) {",
+        "  const dispatch = useDispatch();",
+        "  return <DispatchContext value={dispatch}>{children}</DispatchContext>;",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    return dir;
+  }
+
+  afterAll(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("takes `useDispatch()` as stable on the react-redux versions whose documentation says so, and on no other", () => {
+    expect(check(project("9.1.2"))).toEqual([]);
+    expect(check(project("6.0.1")).map((finding) => finding.message)).toEqual([
+      "`DispatchContext` is stated `Stable`, but its value comes from `useDispatch()`, a package's hook not documented as stable",
     ]);
   });
 });

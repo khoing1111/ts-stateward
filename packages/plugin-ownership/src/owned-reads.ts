@@ -63,7 +63,7 @@ const RANK: Readonly<Record<Verdict["kind"], number>> = {
 };
 
 function text(node: ts.Node, max = 40): string {
-  return shorten(node.getText(node.getSourceFile()).replace(/\s+/g, " "), max);
+  return shorten(node.getText(node.getSourceFile()), max);
 }
 
 /** The outermost expression that is `node`'s value: through `(…)`, `!`, `as` and `satisfies`. */

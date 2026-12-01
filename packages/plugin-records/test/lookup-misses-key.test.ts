@@ -80,7 +80,7 @@ describe(`records/${RULE}: flagged`, () => {
       ),
       says(
         "records.ts",
-        unchecked("labels", "Record<string, string>", "labels[ status ]"),
+        unchecked("labels", "Record<string, string>", "labels[status]"),
         declare("labels", "status", "Status"),
       ),
     ]);
@@ -248,5 +248,22 @@ describe(`records/${RULE}: the table partial on purpose`, () => {
     expect(page).not.toContain("as const satisfies Partial<Record<Status, V>>` states it");
     expect(page).toContain("annotate it with `Partial<Record<Status, V>>`");
     expect(page).toContain('const labels: Partial<Record<Status, string>> = { idle: "Idle" };');
+  });
+});
+
+describe(`records/${RULE}: a table filled in the function that reads it`, () => {
+  it("says to build the entry in the same pass; a table from elsewhere keeps its hint", () => {
+    expect(shown(checkOnly(fixture(`${RULE}/filled-here`), RULE))).toEqual([
+      {
+        file: "pins.ts",
+        message: "`steps[KEY]` can be missing, but its type says it never is",
+        hint: "`steps` is filled in this function and `steps[KEY]` is read back: build that entry in the same pass, or keep the value you wrote",
+      },
+      {
+        file: "pins.ts",
+        message: "`steps[KEY]` can be missing, but its type says it never is",
+        hint: registry("steps", '"review"'),
+      },
+    ]);
   });
 });

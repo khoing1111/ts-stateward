@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { readTarget, readsProblem, unpublishedRead } from "./analyses.js";
 import { ruleIsOn } from "./severity.js";
 import type {
   Config,
@@ -97,6 +98,17 @@ export class RuleDeclarationError extends Error {
   }
 }
 
+/**
+ * A rule's `reads` is malformed, or names an analysis that the publisher in the config does not
+ * publish: what the config check says of a rule given directly, found once a lazy rule's code loads.
+ */
+export class RuleReadsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RuleReadsError";
+  }
+}
+
 /** A rule's module could not be imported (a broken install). */
 export class RuleLoadError extends Error {
   constructor(ruleId: string, reason: string) {
@@ -120,6 +132,9 @@ function verify(ruleId: string, declared: LazyRule, rule: Rule): Rule {
   const after = new Map<string, unknown>(Object.entries(rule.meta));
   const differs = keys.filter((key) => !isDeepStrictEqual(before.get(key), after.get(key)));
   if (differs.length > 0) throw new RuleDeclarationError(ruleId, `meta.${differs.join(", meta.")}`);
+  // A loaded rule's `reads` was not seen by the config check: checked here, as `parseRule` does.
+  const reads = rule.kind === "project" ? readsProblem(rule.reads) : undefined;
+  if (reads !== undefined) throw new RuleReadsError(`${ruleId}: ${reads}`);
   verified.add(rule);
   return rule;
 }
@@ -145,7 +160,7 @@ export async function loadRule(ruleId: string, rule: PluginRule): Promise<Rule> 
 }
 
 type Settings = Pick<Config, "plugins" | "preset" | "addons" | "rules" | "groups"> &
-  Partial<Pick<Config, "overrides">>;
+  Partial<Pick<Config, "overrides" | "conventions">>;
 
 /**
  * Loads the code of every lazy rule that is on somewhere (in the config or in an override), so a
@@ -153,15 +168,23 @@ type Settings = Pick<Config, "plugins" | "preset" | "addons" | "rules" | "groups
  * or a `RuleDeclarationError`.
  */
 export async function loadRules(config: Settings): Promise<void> {
-  await Promise.all(
-    config.plugins.flatMap((plugin) =>
-      Object.entries(plugin.rules)
-        .filter(
-          ([key, rule]) => rule.kind === "lazy" && ruleIsOn(config, plugin.name, key, rule.meta),
-        )
-        .map(([key, rule]) => loadRule(`${plugin.name}/${key}`, rule)),
-    ),
+  const loads = config.plugins.flatMap((plugin) =>
+    Object.entries(plugin.rules)
+      .filter(
+        ([key, rule]) => rule.kind === "lazy" && ruleIsOn(config, plugin.name, key, rule.meta),
+      )
+      .map(async ([key, rule]) => {
+        const loaded = await loadRule(`${plugin.name}/${key}`, rule);
+        // As the config check of a rule given directly (config.ts `unpublishedReads`).
+        for (const id of loaded.kind === "project" ? (loaded.reads ?? []) : []) {
+          const target = readTarget(config.plugins, id);
+          if (target.kind === "no-analysis") {
+            throw new RuleReadsError(unpublishedRead(plugin.name, key, id, target.plugin));
+          }
+        }
+      }),
   );
+  await Promise.all(loads);
 }
 
 /** Loads every rule of the plugins, on or off: for the docs and for tests. */

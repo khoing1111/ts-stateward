@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { check, parseConfig } from "@stateward/core";
 import { typeErrorsOfText } from "@stateward/core/testing";
-import type { Finding, PackageFactsConfig } from "@stateward/core";
+import type { Finding, PackageFactsInput } from "@stateward/core";
 import { asyncFlow } from "../src/index.js";
 import { checkOnly, fixture, says, shown } from "./handler-helpers.js";
 
@@ -328,7 +328,7 @@ describe(`async/${RULE}: the project says a prop never rejects`, () => {
 
 describe(`async/${RULE}: library facts`, () => {
   /** A project calling a package's `send` and `fetchAll` from handlers, checked with `facts`. */
-  function withFacts(facts: PackageFactsConfig): readonly Finding[] {
+  function withFacts(facts: PackageFactsInput): readonly Finding[] {
     const dir = mkdtempSync(path.join(tmpdir(), "stateward-async-facts-"));
     try {
       cpSync(fixture(`${RULE}/rtk/tsconfig.json`), path.join(dir, "tsconfig.json"));
@@ -384,7 +384,7 @@ describe(`async/${RULE}: library facts`, () => {
     ]);
     // A package's function: the way to say it never rejects is a `facts` entry in the config.
     expect(withFacts({})[0]?.hint.split("\n")[3]).toBe(
-      '- or, if `send` of `quiet-client` never rejects, state it in the config: `facts: { "quiet-client": { "send": { rejects: [] } } }`',
+      '- or, if `send` of `quiet-client` never rejects, state it in the config: `facts: { "quiet-client": { "@versions": "1.0.0", send: { rejects: [] } } }`',
     );
     expect(awaited(withFacts({ "quiet-client": { send: { rejects: [] } } }))).toEqual([
       "try { await fetchAll(); } catch (error) { … }",
@@ -393,5 +393,18 @@ describe(`async/${RULE}: library facts`, () => {
     expect(
       awaited(withFacts({ "quiet-client": { send: { rejects: ["TypeError"] } } })),
     ).toHaveLength(2);
+  });
+
+  it("does not apply facts stated for other versions of the package: the call is not checked", () => {
+    const found = withFacts({ "quiet-client": { "@versions": "^2.0.0", send: { rejects: [] } } });
+    expect(
+      found.filter((one) => one.kind === "unknown").map((one) => [one.message, one.hint]),
+    ).toEqual([
+      [
+        "not checked: whether `send(…)` can reject: the facts stated for `quiet-client` are for `^2.0.0`; the project has `1.0.0`",
+        'check the facts for `quiet-client` against the version the project runs, then add that version to their `"@versions"`',
+      ],
+    ]);
+    expect(awaited(found.filter((one) => one.kind === "problem"))).toHaveLength(2);
   });
 });

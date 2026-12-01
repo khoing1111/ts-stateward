@@ -1,11 +1,8 @@
 import { useEffect, useState } from "react";
-import { connect, watchFeed } from "./feed.js";
+import { connect } from "./feed.js";
 
 export function Feed() {
-  const [items, setItems] = useState<string[]>([]);
-  useEffect(() => {
-    watchFeed((item) => setItems((current) => [...current, item]));
-  }, []);
+  const [items] = useState<string[]>([]);
   useEffect(() => {
     const socket = connect();
     socket.send("hello");
@@ -14,8 +11,7 @@ export function Feed() {
 }
 
 export function CleanFeed() {
-  const [items, setItems] = useState<string[]>([]);
-  useEffect(() => watchFeed((item) => setItems((current) => [...current, item])), []);
+  const [items] = useState<string[]>([]);
   useEffect(() => {
     const socket = connect();
     socket.send("hello");

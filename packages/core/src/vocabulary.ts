@@ -4,7 +4,7 @@
  */
 
 /** In the order the docs list them. */
-export const RULE_TIERS = ["core", "coverage", "addon"] as const;
+export const RULE_TIERS = ["core", "coverage", "convention", "addon"] as const;
 
 /** `recommended` first: it is the default. */
 export const PRESETS = ["recommended", "strict"] as const;

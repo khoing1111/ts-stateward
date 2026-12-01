@@ -99,6 +99,7 @@ import {
   toLspChanges,
   toDiagnostic,
   toHiddenDiagnostic,
+  toFactActions,
   toIgnoreAction,
   type FileMapper,
 } from "./mapping.js";
@@ -214,6 +215,8 @@ type PendingSite = {
   /** Maps the finding's offsets with the text it was computed on. */
   files: FileMapper;
   ignore?: CodeAction;
+  /** The `facts` lines the finding needs, written into the config (`toFactActions`). */
+  facts?: readonly CodeAction[];
 };
 
 function isTypeScriptFile(uri: string): boolean {
@@ -380,6 +383,7 @@ export function startServer(
     findings: readonly Finding[],
     hidden: readonly HiddenFindings[],
     open: ReadonlyMap<string, string>,
+    configFile: string,
     baselined: ReadonlySet<Finding> = new Set(),
   ): { byUri: Map<string, Diagnostic[]>; sites: Map<string, PendingSite[]> } => {
     const files = fileMapper(open);
@@ -393,7 +397,8 @@ export function startServer(
       byUri.set(uri, [...(byUri.get(uri) ?? []), diagnostic]);
       const fixable = finding.kind === "problem" && finding.fixes.length > 0;
       const ignore = toIgnoreAction(finding, diagnostic, files);
-      if (fixable || ignore !== undefined) {
+      const facts = toFactActions(finding, diagnostic, files, configFile);
+      if (fixable || ignore !== undefined || facts.length > 0) {
         const key = toTypeScriptPath(finding.location.file);
         sites.set(key, [
           ...(sites.get(key) ?? []),
@@ -403,6 +408,7 @@ export function startServer(
             diagnostic,
             files,
             ...(ignore === undefined ? {} : { ignore }),
+            ...(facts.length === 0 ? {} : { facts }),
           },
         ]);
       }
@@ -487,6 +493,7 @@ export function startServer(
         pass.findings.filter((finding) => shows(engine, finding.location.file)),
         pass.hidden.filter((entry) => shows(engine, entry.file)),
         open,
+        engine.configFile,
         pass.baselined,
       );
       for (const uri of engine.published) {
@@ -619,7 +626,13 @@ export function startServer(
           fileRules,
           open,
         );
-        const { byUri, sites } = render(pass.findings, pass.hidden, open, pass.baselined);
+        const { byUri, sites } = render(
+          pass.findings,
+          pass.hidden,
+          open,
+          engine.configFile,
+          pass.baselined,
+        );
         const uri = pathToFileURL(file).href;
         const diagnostics = byUri.get(uri) ?? [];
         void connection.sendDiagnostics({ uri, diagnostics });
@@ -752,6 +765,7 @@ export function startServer(
       return;
     }
     showWarnings(loaded.value.warnings);
+    for (const note of loaded.value.notes) connection.console.info(`stateward: ${note}`);
     const disk = openDisk(engine);
     engine.disk = disk;
     engine.savedAt = undefined;
@@ -1113,7 +1127,7 @@ export function startServer(
         ...(form === undefined ? {} : { form }),
         // A fix that could not be tried (or the check threw) is not offered.
         actions: finding === undefined ? [] : toCodeActions(finding, site.diagnostic, site.files),
-        ...(site.ignore === undefined ? {} : { extra: [site.ignore] }),
+        extra: [...(site.facts ?? []), ...(site.ignore === undefined ? [] : [site.ignore])],
       };
     });
   };

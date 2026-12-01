@@ -1,8 +1,8 @@
 import { createPropagationMemo, propagate } from "@stateward/core";
-import type { Json, Location } from "@stateward/core";
+import type { FactNeed, Json, Location, UnnamedFact } from "@stateward/core";
 import { builtinParent, isBuiltin } from "./builtins.js";
 import { ANONYMOUS, REASON } from "./summarize.js";
-import { readSummary } from "./summary.js";
+import { UNKNOWN_REASONS, readSummary } from "./summary.js";
 import type {
   ClassFact,
   Effect,
@@ -12,9 +12,22 @@ import type {
   ThrowsSummary,
 } from "./summary.js";
 
-/** `zod 3.23.8`, or `zod` when its version is not known. */
-export function packageLabel(facts: Pick<PackageFacts, "name" | "version">): string {
-  return facts.version === "" ? facts.name : `${facts.name} ${facts.version}`;
+/** Whether a package call's reason is one of the fixed ones (`UNKNOWN_REASONS`). */
+function isFixedReason(reason: string): boolean {
+  return UNKNOWN_REASONS.some((one) => one === reason);
+}
+
+/**
+ * `zod 3.23.8`, or `zod` when its version is not known: the module the file imports the function
+ * from, with that module's version, when a `facts` key names it there; else its package. A method
+ * a class inherits from another package (`wrap.on` of an `Emitter`) is named by the module it is
+ * imported from, with that module's version, as the `facts` line to add is.
+ */
+export function packageLabel(facts: Pick<PackageFacts, "name" | "key" | "version">): string {
+  const { key } = facts;
+  const name = key.kind === "named" ? key.module : facts.name;
+  const version = key.kind === "named" ? (key.version ?? facts.version) : facts.version;
+  return version === "" ? name : `${name} ${version}`;
 }
 
 /** Something that cannot be followed, where it is and why: shown as `api.get: no declaration`. */
@@ -24,9 +37,38 @@ export type Source = {
   readonly end: number;
   readonly text: string;
   readonly reason: string;
-  /** The package whose facts this unknown comes from, when it does. */
+  /** The package whose facts this unknown comes from, when it does: the module of its key. */
   readonly package?: string;
+  /** What a `facts` line or an import does for it (`UnknownFact`). */
+  readonly fact?: UnknownFact;
 };
+
+/**
+ * What decides an unknown: `unstated`, a package call no `facts` line states, which `need`
+ * decides; `withheld`, a call whose line is for other versions than the project runs (`need`
+ * is the line for the version that runs); `unnamed`, a package call no `facts` key can name;
+ * `untyped`, a call whose callee is typed `any`, which an import with types would state.
+ */
+export type UnknownFact =
+  | { readonly kind: "unstated"; readonly need: FactNeed }
+  | { readonly kind: "withheld"; readonly need: FactNeed }
+  | { readonly kind: "unnamed"; readonly unnamed: UnnamedFact }
+  | { readonly kind: "untyped" };
+
+/** What decides an unknown of a package call, by its key and whether a line states it. */
+function packageFact(facts: PackageFacts, reason: string): UnknownFact {
+  const { key } = facts;
+  if (key.kind === "unnamed") {
+    return { kind: "unnamed", unnamed: { name: key.name, reason: key.reason } };
+  }
+  const need: FactNeed = {
+    module: key.module,
+    name: key.name,
+    ...(key.version === undefined ? {} : { version: key.version }),
+    states: [facts.side],
+  };
+  return { kind: isFixedReason(reason) ? "unstated" : "withheld", need };
+}
 
 /** At most this many unknown sources are kept per set; `more` says there were others. */
 const MAX_SOURCES = 50;
@@ -237,6 +279,7 @@ export function evaluate(
           ...locationOf(file, effect.at),
           text: effect.text,
           reason: effect.reason,
+          ...(effect.reason === REASON.untyped ? { fact: { kind: "untyped" as const } } : {}),
         });
         break;
       case "call": {
@@ -264,8 +307,10 @@ export function evaluate(
           addSource(into, {
             ...locationOf(file, effect.at),
             text: effect.text,
-            reason: `${label}: ${reason}`,
-            package: facts.name,
+            // A fixed reason names the package it is about; a facts line left out says it itself.
+            reason: isFixedReason(reason) ? `${label}: ${reason}` : reason,
+            package: facts.key.kind === "named" ? facts.key.module : facts.name,
+            fact: packageFact(facts, reason),
           });
         }
         break;

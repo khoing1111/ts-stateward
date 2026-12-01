@@ -23,9 +23,8 @@ describe("async", () => {
       "failures",
     ]);
     expect(Object.keys(plugin.editor ?? {})).toEqual(["guarantees"]);
-    expect(plugin.facts).toEqual({
-      "@reduxjs/toolkit": { cacheEntryRemoved: { neverRejects: true } },
-    });
+    // Behaviour removed by R129: the pack ships no `facts`.
+    expect(plugin.facts).toBeUndefined();
     expect(plugin.description).toBe(
       "An async failure is never lost: handlers catch their own, and state set before an await is set again when it fails.",
     );

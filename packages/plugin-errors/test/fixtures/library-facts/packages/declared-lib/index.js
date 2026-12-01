@@ -1,5 +1,5 @@
 export class DeclaredError extends Error {}
-// The source says otherwise: the declaration wins.
+// The source throws `RangeError` on every path; the declaration's `DeclaredError` is possible.
 export function parse(text) {
   throw new RangeError(text);
 }

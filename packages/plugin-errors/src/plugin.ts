@@ -1,6 +1,7 @@
 import { definePlugin, lazyRule, moduleLoader } from "@stateward/core";
 import { codeActions } from "./refactors.js";
 import { hover } from "./hover.js";
+import { throws } from "./inference/analysis.js";
 import { libraryFacts } from "./inference/deps.js";
 import { inlayHints } from "./inlay.js";
 import { RULES } from "./rules.meta.js";
@@ -13,7 +14,6 @@ const load = {
   throwsDocMismatch: moduleLoader(() => import("./throws-doc-mismatch.js")),
   renderThrowWithoutBoundary: moduleLoader(() => import("./render-throw-without-boundary.js")),
   mustHandleError: moduleLoader(() => import("./must-handle-error.js")),
-  narrowTry: moduleLoader(() => import("./narrow-try.js")),
   resultIgnored: moduleLoader(() => import("./result-ignored.js")),
   resultUnchecked: moduleLoader(() => import("./result-unchecked.js")),
 };
@@ -54,7 +54,6 @@ export function errors() {
         load.mustHandleError,
         (module) => module.mustHandleError,
       ),
-      "narrow-try": lazyRule(RULES["narrow-try"], load.narrowTry, (module) => module.narrowTry),
       "result-ignored": lazyRule(
         RULES["result-ignored"],
         load.resultIgnored,
@@ -67,5 +66,8 @@ export function errors() {
       ),
     },
     editor: { hover, inlayHints, codeActions, libraryFacts },
+    analyses: { throws },
+    // Removed in R129: its precision followed the codebase's style (26% to 96%), not the rule.
+    removed: ["errors/narrow-try"],
   });
 }

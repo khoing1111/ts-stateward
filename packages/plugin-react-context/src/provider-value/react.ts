@@ -7,18 +7,12 @@ import type { TypeQueries } from "@stateward/core";
 const REACT_PACKAGES: ReadonlySet<string> = new Set(["react", "@types/react"]);
 
 /**
- * The packages that turn the React Compiler on: it memoizes components and hooks, so a value
- * written inline keeps its identity between renders and the render-stability rules stay silent.
+ * A render-stability hint with the way the React Compiler adds: it would memoize the value, and
+ * only the config can say that it builds the file (a dependency in package.json does not).
  */
-const COMPILER_PACKAGES: readonly string[] = [
-  "babel-plugin-react-compiler",
-  "react-compiler-runtime",
-];
-
-/** Whether the project a file belongs to uses the React Compiler (its nearest package.json). */
-export function usesCompiler(types: TypeQueries, file: string): boolean {
-  const dependencies = types.dependenciesOf(file);
-  return COMPILER_PACKAGES.some((name) => dependencies.includes(name));
+export function withCompilerWay(hint: string): string {
+  const way = "- or, if the React Compiler compiles this file, set `reactCompiler: true`";
+  return hint.startsWith("one of\n") ? `${hint}\n${way}` : `one of\n- ${hint}\n${way}`;
 }
 
 /** The hooks whose result keeps its identity between renders (a setter, a ref, a memoized value). */

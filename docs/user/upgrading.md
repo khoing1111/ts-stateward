@@ -3,6 +3,124 @@
 The changes an app needs when it moves to a newer stateward. For a new install, see
 [quick-start.md](quick-start.md).
 
+## From 1.2 to 1.3
+
+Update `stateward` and every pack together (`npm install --save-dev stateward@1.3.0` and the same
+version for each pack). Then:
+
+1. **Two rules are removed:** `errors/narrow-try` (an add-on) and `ownership/resource-not-released`.
+   Whether a `try` is too wide, or a value is released, depends on intent or on code stateward does
+   not own, so neither could be checked reliably. A config, `addons`, an ignore comment,
+   `stateward.rollout.json` or a baseline that names one still loads. The config gets "`<id>` was
+   removed from stateward and has no effect; delete it from `<file>`", and an ignore comment gets
+   "ignore comment is not needed: `<id>` was removed from stateward". Delete the lines to clear them.
+2. **`Release<T>` is no longer a guarantee.** `stateward guarantees` does not list it and nothing
+   reads the marker: delete it from `src/guarantees.ts`. A `facts` line with `returns: "release"` or
+   `returns: { release: "<method>" }` stays, and `react/effect-missing-cleanup` reads it.
+3. **Two rules are off by default.** Fewer than 86% of their findings on real projects were right,
+   so `recommended` and `strict` no longer turn them on:
+
+   | Rule                            | Findings right on real projects |
+   | ------------------------------- | ------------------------------- |
+   | `errors/result-unchecked`       | 0% (0 of 5)                     |
+   | `errors/catch-hides-unexpected` | 57% (4 of 7)                    |
+
+   To keep one on, list it in `addons` (`addons: ["errors/result-unchecked"]`) or set it in `rules`.
+   A setting in `rules` works as before, and `check` says so in one info line: "`errors/result-unchecked`
+   is off by default since 1.3 (right 0% of the time on real projects); your config turns it on".
+   The new [NestJS](../packs/nestjs.md), [TypeORM](../packs/typeorm.md) and [Node](../packs/node.md)
+   packs ship five more rules as add-ons for the same reason; each rule's page gives its figure.
+4. **Team conventions are off until you turn them on.**
+   - `react/index-key-on-reordered-list` is now `react/convention/index-key-on-reordered-list`. The
+     old id still works in `rules`, ignore comments, `stateward.rollout.json` and the baseline, with a
+     warning that names the new one; `check --fix` renames it in the config. The rule is off in every
+     preset: set it in `rules` to keep it.
+   - `unions/non-exhaustive-switch` reports a `default` that handles cases no `case` names (kinds
+     `hidden` and `many-hidden`) only with its option `hiddenCases: true`. A switch without a
+     `default` that misses a case, and every switch over an `OpenUnion`, are checked as before.
+   - `conventions: true` in the config turns on both ([config.md](config.md#conventions)).
+   - An ignore comment written for a `hidden` or `many-hidden` finding ignores nothing while
+     `hiddenCases` is off. `check` says so: "ignore comment ignores nothing in this config:
+     `unions/non-exhaustive-switch` has `hiddenCases` off". Its quick fix still removes the comment,
+     but `check --fix` does not apply it: turn the option on to keep the comment, or delete it.
+5. **Package calls are known only by their contract.** stateward no longer reads a package's
+   JavaScript, or the `@throws` tags in its `.d.ts`. A package call that no `facts` line states is
+   "its errors are not stated": `errors/catch-misses-error` adds a note to its finding, and
+   `errors/throws-doc-mismatch` shows "not checked" with the line to add. Findings that came from a
+   package's code can go, and new "not checked" places can appear. `npx stateward coverage --facts`
+   lists the calls that decide the most findings, with a block to paste into `facts`.
+6. **Check your `facts` lines:**
+   - **Strict kinds.** `throws` states what a call throws before it returns; `rejects` what the
+     promise it returns rejects with. A line of the other kind leaves the call not stated: a
+     `throws` line for a function that returns a promise (1.2's style) gives "its `facts` line
+     states no `rejects`, the kind its promise needs"; add `rejects` to it. A
+     `rejects` line for a function that cannot return a promise is a warning that says to use
+     `throws`.
+   - **Keys as you import them.** A key is the module as your files import it (`"node:path"` and
+     `"path"` are the same), then an export and its members (`Observable.subscribe`). A member's own
+     name alone is no longer a key (`hget` is `RedisCommander.hget`). A name the module does not
+     have is a warning with the closest one: "`ioredis` has no function `Redis.hget`; did you mean
+     `RedisCommander.hget`?".
+   - **Class and package lines.** `"Repository.*"` states every method of a class (an inherited one
+     only when it is called on a value of the class) and `"*"` every function a module exports,
+     with the methods its own package declares on the classes it exports. The most specific line
+     wins whole: a function's, then its class's, then its package's ([config.md](config.md#facts)).
+   - **Versions.** `"@versions": "^1.7.0"` in a block applies its lines only to those versions.
+   - **`reads` is not a fact.** Builds from the repository between 1.2.2 and 1.3.0 accepted it; a
+     line with it loads with a warning that it has no effect. Delete it.
+   - **RTK Query's `cacheEntryRemoved`** no longer ships as `neverRejects`. Add the line to your
+     config if your RTK Query version exports its type.
+7. **Names that no longer count by themselves.** Set these options to keep what 1.2 read by name:
+   - `react/effect-missing-cleanup`: `subscribeMethods` is empty by default (1.2: `["subscribe",
+     "on"]`).
+   - `react/closure-reads-stale-state`: `listenerMethods` is empty by default (1.2:
+     `["addEventListener", "on", "once", "subscribe", "addListener"]`); the platform's
+     `addEventListener` is always read.
+   - `react/effect-response-race`: RTK Query hooks keep their identity only when named in
+     `stableHooks`. 1.2 took the trigger of `use…Mutation()` and `useLazy…Query()`, and
+     `refetch`, to keep it, and not `data`. To keep that, name those members (an entry with the
+     hook alone takes its whole result as stable, `data` included):
+     `stableHooks: ["use*Query.refetch", "use*Mutation[0]", "useLazy*Query[0]"]`. React Router's
+     `useNavigate()` is no longer taken to keep its identity.
+   - `react/effect-missing-cleanup`, `react/closure-reads-stale-state` and
+     `react/timer-runs-after-unmount`: a `setInterval` or `setTimeout` that a package's types declare
+     as a global (a native runtime's types do) is not the platform's until the config's `platform`
+     lists the package. Until then the place is "not checked", with the line to add:
+     `platform: ["<package>"]`.
+   - `async/pending-state-stuck-on-failure`: an axios, ky, ofetch, got, node-fetch or superagent call
+     rejects only when a `facts` line says so; until then the place is "not checked".
+   - `errors/result-unchecked`, if you keep it on: a test on a name other than `error`, `data`,
+     `ok` or `success` counts once it is listed in `failureNames` or `successNames`.
+8. **`reactCompiler`.** stateward no longer reads `babel-plugin-react-compiler` or
+   `react-compiler-runtime` from `package.json`. If the React Compiler builds the app, set the option
+   on both rules, or they report values the compiler keeps stable:
+
+   ```ts
+   rules: {
+     "react/dependency-changes-every-render": ["warning", { reactCompiler: true }],
+     "react-context/provider-value-changes-every-render": ["error", { reactCompiler: true }],
+   },
+   ```
+
+   A context stated `Stable` is proven from the code with or without the option, since the compiler
+   can skip a component. A value written in the render, such as an inline literal
+   (`value={{ user, setUser }}`), is now reported for it even when the compiler builds the app; 1.2
+   accepted it there. Build it with `useMemo` over values that keep their identity (setters,
+   `dispatch`, refs, module constants).
+
+9. **Fewer files are checked.** The default `exclude` also skips `*.e2e-spec.*`,
+   `*.integration-spec.*`, files in an `e2e` folder, and the test files your Jest or Vitest config
+   names (`testMatch`, `testRegex`, `test.include`). Findings in those files go away. To check
+   them, set `exclude` to a list of your own: it replaces the defaults
+   ([config.md](config.md#include-and-exclude)).
+10. **The JSON output has new fields.** `check --format json` always has a top-level `unstated` (a
+    count, `0` included). A place not checked can have `needs` (the `facts` lines that would decide
+    it: `module`, `name`, `version`, `states`) and `unnamed` (calls no `facts` key can name: `name`,
+    `reason`). A script that rejects unknown fields needs to accept them.
+11. **Clean up the baseline**, if there is one: `npx stateward baseline --prune` drops the entries of
+    the removed rules. Entries of the renamed rule match by rule, file and count until
+    `npx stateward baseline` writes them again.
+
 ## From 1.1 to 1.2
 
 Update `stateward` and every pack together (`npm install --save-dev stateward@1.2.0` and the same

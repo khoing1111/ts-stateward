@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createChecker, parseConfig, type OptionValue, type RuleConfig } from "@stateward/core";
 import { react } from "../src/index.js";
-import { check, fixture, shown, type Shown } from "./helpers.js";
+import { check, fixture, shown, withCompiler, type Shown } from "./helpers.js";
 
 /** The fix line that matches why a value is new. */
 const ADVICE = fixture("advice");
@@ -27,7 +27,7 @@ const found = (
   file: "Page.tsx",
   at,
   message,
-  hint,
+  hint: withCompiler(hint),
   notes: [`hooks.ts: ${note}`],
   fixes: [],
   ...extra,
@@ -101,11 +101,13 @@ describe("react/dependency-changes-every-render: advice that matches the cause",
   it("names the project's hook for it when `stableHooks` lists one", () => {
     expect(ofRule({ stableHooks: ["use*Store", "useLatestHandler"] })[5]).toEqual({
       ...select,
-      hint: [
-        "one of",
-        "- wrap `onSelect` in `useCallback` inside `useRows` (hooks.ts:32), listing what it reads as dependencies (a state setter needs none)",
-        "- or keep the latest handler in a ref with `useLatestHandler`",
-      ].join("\n"),
+      hint: withCompiler(
+        [
+          "one of",
+          "- wrap `onSelect` in `useCallback` inside `useRows` (hooks.ts:32), listing what it reads as dependencies (a state setter needs none)",
+          "- or keep the latest handler in a ref with `useLatestHandler`",
+        ].join("\n"),
+      ),
     });
   });
   it("reports a value built from the state behind the render as info: stabilising gains nothing", () => {

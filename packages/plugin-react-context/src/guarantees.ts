@@ -83,9 +83,11 @@ function singleUncheckedOf(
   const found = new Map<string, UncheckedPlace[]>();
   const record: ProjectContext = {
     options: {},
+    analyses: {},
     report: () => undefined,
     unknown: () => undefined,
     read: () => undefined,
+    unstated: () => undefined,
   };
   checkNested(analysis.summaries, entries, record, (context, loc, reason) => {
     found.set(context, [...(found.get(context) ?? []), { location: place(loc), reason }]);

@@ -1,7 +1,7 @@
 # Guarantees
 
 A guarantee, or trait, is a property of the code that the code states, such as "this context
-always has a Provider above it" or "what this function returns must be released". stateward then
+always has a Provider above it" or "only this module changes this value". stateward then
 proves it on every use. A use it cannot prove is an error with the path to it, or a place "not checked"
 that says what it could not follow; a guarantee reads "proven" only when no finding stands against
 it before ignore comments and settings are applied.
@@ -14,8 +14,8 @@ in both directions.
 
 The plainest statement wins, in this order:
 
-1. **A standard type that already says it:** `Disposable` (the value must be released), an
-   `AbortSignal` parameter (the request can be cancelled). Nothing to write.
+1. **A standard type that already says it:** an `AbortSignal` parameter (the request can be
+   cancelled). Nothing to write.
 2. **A marker type in the project's `src/guarantees.ts`:** a type with an optional
    `"__guarantee:<name>"` property. It needs no package, and the property exists only in the type,
    so nothing changes at run time.
@@ -24,7 +24,6 @@ The plainest statement wins, in this order:
 ```ts
 // src/guarantees.ts
 export type Owned<T = unknown> = T & { readonly "__guarantee:owned"?: true };
-export type Release<T = unknown> = T & { readonly "__guarantee:release"?: true };
 ```
 
 - **It is kept through refactors.** stateward reads the type, not its name: a local alias, a
@@ -49,7 +48,6 @@ export type Release<T = unknown> = T & { readonly "__guarantee:release"?: true }
 | [required context](#requiredcontext-every-reader-is-under-the-provider) | every reader is under the Provider | `RequiredContext<T>` | `react-context/provider-missing` |
 | [owned](#owned-only-its-module-changes-it) | only its module changes the value | a read-only view, or `Owned<T>` | `ownership/state-written-outside-owner` |
 | [opaque](#opaque-values-are-built-only-in-its-module) | values are built only in its module | `Opaque<T, Name>` | `ownership/brand-built-outside-owner` |
-| [release](#release-the-value-must-be-released) | the value must be released | `Disposable`, `Release<T>` or a `facts` line | `ownership/resource-not-released` |
 | [pending](#pending-work-in-progress-settles) | work in progress always settles, and does not start twice | `Pending<T, Running>` | `async/pending-state-stuck-on-failure` |
 | [single provider](#singleprovider-the-provider-appears-once) | the context's Provider appears once on any render path | `SingleProvider` on the context's type | `react-context/provider-nested` |
 | [stable](#stable-the-context-value-never-changes) | the context value never changes | `Stable` on the context's type | `react-context/provider-value-changes-every-render` |
@@ -59,6 +57,11 @@ export type Release<T = unknown> = T & { readonly "__guarantee:release"?: true }
 | [throws](#jsdoc-tags-neverrejects-throws-initial-final) | the function throws only the classes listed | `@throws {AErr}` | `errors/throws-doc-mismatch` |
 | [initial](#jsdoc-tags-neverrejects-throws-initial-final) | the reducer starts only in the states listed | `@initial "idle"` | `reducers/reducer-not-readable` |
 | [final](#jsdoc-tags-neverrejects-throws-initial-final) | no reducer leaves the states listed | `@final "paid"` | `reducers/state-cannot-leave` |
+| [current user type](#nestjs-current-user-type-the-user-parameter-has-the-strategys-type) | a current-user parameter has the type its strategy returns | the Passport strategy's `validate()` return type | `nestjs/input-type-mismatch` |
+| [guard sets user](#nestjs-guard-sets-user-a-guard-lets-a-request-through-only-after-setting-the-user) | the guard lets a request through only after setting `request.user` | a project type with `__authenticates` | `nestjs/unauthenticated-route` |
+| [typed config](#nestjs-typed-config-every-config-read-matches-the-validated-type) | every `ConfigService` read matches the validated type | `ConfigModule.forRoot({ validate })` with a declared return type | `nestjs/config-type-mismatch` |
+| [singleton](#nestjs-singleton-a-provider-stays-one-instance) | Nest builds the provider once, at startup | `Scope.DEFAULT`, and the classes Nest needs as singletons | `nestjs/singleton-becomes-request-scoped` |
+| [NestJS invariants](#nestjs-invariants-handlers-and-routes) | handlers receive what their types say; every route runs a guard the project states as authenticating, or is public | nothing for the first; `__authenticates` or `authenticates: true` for the second | `nestjs/input-type-mismatch`, `nestjs/convention/unauthenticated-route` |
 
 ## `RequiredContext`: every reader is under the Provider
 
@@ -363,144 +366,6 @@ where one that returns the brand is expected (`const f: (s: string) => OrderId =
 a JSX spread (`<Show {...props} />`). Inside the brand's module, and in a file the rule's `owners`
 option lists, every one is fine.
 
-## `Release`: the value must be released
-
-**Use it** for a subscription, a listener, a connection: a value that keeps running until it is
-released. **Not** for a value that ends by itself (a one-shot timer, a finished request).
-
-The trait is stated in the plainest way that fits:
-
-- **a standard type:** a value with `[Symbol.dispose]` or `[Symbol.asyncDispose]` (`Disposable`,
-  `AsyncDisposable`). Node's own types are left out: they add these to child processes, streams
-  and timers, which end by themselves;
-- **the marker, on the project's own function:**
-
-  ```ts
-  export function watchPrices(onPrice: (price: number) => void): Release<() => void> {
-    const id = setInterval(() => onPrice(read()), 1000);
-    return () => clearInterval(id);
-  }
-  ```
-
-- **a `facts` line for a package,** next to the `throws` facts: `"release"` calls the returned
-  function, `{ release: "<method>" }` calls that method on it:
-
-  ```ts
-  facts: {
-    "firebase/firestore": { onSnapshot: { returns: "release" } },
-    rxjs: { "Observable.subscribe": { returns: { release: "unsubscribe" } } },
-  }
-  ```
-
-The ownership pack ships facts for Firebase `onSnapshot`, RxJS `Observable.subscribe`, Redux
-`Store.subscribe` and zustand `StoreApi.subscribe`; a config line for the same function wins.
-For a value stated with the marker (a `Release` return type or parameter), every piece of code
-between the start and the release is a way out, unless it is one of these, which cannot throw or
-leave:
-
-- names, literals, `this`;
-- reads of a member declared as a property (of an interface, an object type, a class, a `Record`,
-  an enum or a module); only a member declared as a getter or setter is a way out. This holds as
-  far as the declared types say: a class that gives an interface's property as a getter is not
-  seen. Also `length` of an array or string, `size` of a `Map` or `Set`, and a few more data
-  properties of the platform's types;
-- element reads: a literal index inside a tuple, a literal key of such a property, and a key of a
-  `Record` or array whose value is a primitive and is not read further (`items[0].length` throws on
-  an empty array, so it is a way out);
-- destructuring of such properties (`const { n } = p`), and of an array;
-- assignments to local names, and `++`, `--`, `+=`, `-=`, `*=` of plain values;
-- `===`, `!==`, `&&`, `||`, `??`, `!`, `typeof`, `void`, `?:`, comparisons and `+`, `-`, `*` of
-  plain values (a string, a number, a boolean), `/`, `%`, `**` of numbers (not `bigint`), and
-  `instanceof` a class of the platform or of the project;
-- objects and arrays of such values, a spread of an array of primitives (`[...xs]`), and a template
-  whose parts are plain values;
-- `if`, `switch`, blocks, `for`, `while`, `do`, `for…in`, and `for…of` over an array, a string, or
-  `keys()`, `values()` or `entries()` of a `Map` or `Set` (not an `Iterable`, nor a union with one);
-- the platform's calls that cannot throw, on the platform's own types: the value a method is
-  called on is typed by the platform's type itself (an array, a `Map`, a string; not an interface
-  or a class of the project, nor a type a class of the project extends, so a `Map` subclass's
-  `get` is a way out), and the arguments' types make it safe: `console.log`, `Math.max` on
-  numbers, `Number.isFinite`, `Number.parseInt`, `Object.keys`, `Object.values` and
-  `Object.entries` on a type that is not `any` or `unknown`, `Array.isArray`, `Array.from` on an
-  array or on `keys()`, `values()` or `entries()` of a `Map` or `Set`, `String(x)` and `Number(x)`
-  on a primitive, `new Map()`, `new Set(xs)` and `xs.join()` on an array of primitives, `push`,
-  `map`, `filter`, `reduce` with a start, `trim` (also on a branded string, `string & {…}`), the
-  getters of a `Date` (`d.getTime()`), `n.toFixed(2)` with a number literal from 0 to 100, …; not
-  `n.toString(base)`, `d.toISOString()`, `headers.set`, `Reflect.get`, `Promise.all` or
-  `Promise.any`. Never a function of the project, and given only functions written in place whose
-  code is on this list too;
-- a `break` or `continue` that lands before the release.
-
-Anything else is a way out: any other call or `new` (`JSON.parse(text)`, a function of the
-project), `await`, `yield`, `return`, `throw`, a labelled `break` that skips the release, a
-getter, a tagged template. Code that can throw inside a `try` with a `catch`, both after the start,
-is caught when the release comes after the `try` (or in its `finally`): a release inside the same
-`try` block is skipped by the throw, so `try { JSON.parse(text); stop(); } catch { … }` is an
-error. A `return`, `yield` or `break` in the `try` is not caught. A release in a callback given to a call
-(`done.then(() => stop())`) is not on this path, so it is not checked; a function called in place,
-the executor of `new Promise`, `queueMicrotask` and `setTimeout` run it. A value returned by an
-async function or a generator reaches its callers inside a promise or an iterator, which is not
-followed: not checked. A value dropped by a comma (`(watchPrices(cb), 1)`) is never released.
-
-For a value whose trait comes from `facts` or a `Disposable` type, an `await` between the start and
-the release is a way out when it fails, except an `await` of a promise stated `neverRejects: true`
-in `facts` (shipped for RTK Query's `cacheEntryRemoved`, so `await cacheEntryRemoved;
-unsubscribe();` in `onCacheEntryAdded` is a release on every way out).
-`ownership/resource-not-released` then requires a release on every way out of the function that
-holds the value: calling it (or its method, or `using`), returning it, passing it to a parameter
-typed `Release`, or storing it in a place the file releases (a place stated `Owned` is not read as
-released: nothing says its module calls it). For a value stated with the marker, the file releases
-a place only by a release that runs on every path of a function something can call (a method, an
-exported function, a function the file calls or passes on): a module `let` released only under an
-`if` is an error, and one released only in a function nothing calls is not checked. A value pushed
-to a list (`this.stops.push(watchPrices(cb))`) is released by a loop that releases each item
-(`for (const stop of this.stops) stop();`). A parameter typed `Release` is proven in its own
-function, on every way out, and a caller counts as done only when that parameter is proven (it is
-listed as a guarantee of its own). A release only in a function nothing calls is "not checked", never read as a release. A release under an `if`, in `finally` too (`finally { if (done) stop(); }`), or on one branch of a cleanup or a callback (`return () => { if (on) stop(); }`), is not on every way out; nor is a release only inside a loop (`for`, `for…of`, `while`) or a `forEach` or `map` callback, which runs zero times for an empty list; nor a variable given another value before its release (`stop = other; stop()`): each is an error. A value started in a React effect is proven the same way: the effect's returned cleanup is a release when it releases it, and a ref the file never releases (`ref.current = watchPrices(…)` with no `ref.current?.()`) is an error. A function of the project that returns the value with no type of its own (`function start() { return watchPrices(…); }`, an object's method, a static method) passes the trait to its callers, and a caller that drops the result is an error against the stated function. A value started on one branch (`const stop = on ? watchPrices(cb) : undefined`) must be released on every way out like any other.
-
-Every reference to the stated function is read too (see
-[Every reference is read](#every-reference-is-read-or-listed-as-not-checked)): a call the rule
-traces, an import or a type. Any other reference is "not checked" at its place: the function given
-as a value (`["a"].map(on)`) or copied to another name, and a call whose result the rule cannot
-release (a promise of a `Release`, a value taken apart). Also not checked: a value kept in an
-instance field (`private stop = watchPrices(…)`), returned from a callback (`[1, 2].map(() =>
-watchPrices(…))`) or from a getter (`get sub() { return watchPrices(…); }`: reading `feed.sub` is
-not followed), or given to a rest parameter. The note names where the trait comes from:
-
-```text
-error[ownership/resource-not-released]: `stop` from `watchPrices(…)` is never released
- --> src/start.ts:4:9
-  |
-4 |   const stop = watchPrices(() => undefined);
-  |         ^^^^
-  = fix: one of
-      - call `stop()` when it is no longer needed
-      - or return it, so the caller releases it
-      - or, if it lives as long as the app, say so on the line above; the guarantee then reads not proven, ignored:
-            // stateward-ignore ownership/resource-not-released: lives as long as the app
-  = note: `watchPrices` returns a release function (its return type is stated `Release`)
-  = note: src/prices.ts:5: `watchPrices` is stated `Release` here
-  = docs: stateward explain ownership/resource-not-released
-```
-
-In a React effect, `react/effect-missing-cleanup` reads the same trait: such a value not released
-in the cleanup is reported whatever the function is called.
-
-**A value that lives as long as the app,** such as a store subscription started once at startup,
-is never released on purpose. At the top of a module it is not reported. Started in a function
-(`startConnectors()`), it is: say so on the line above, with the reason, so a reader sees the
-choice:
-
-```ts
-export function startConnectors(): void {
-  // stateward-ignore ownership/resource-not-released: lives as long as the app
-  useToolStore.subscribe(ensureConnectors);
-}
-```
-
-The comment hides the finding from `check`, but it does not prove the guarantee: `stateward
-guarantees` reads "not proven: 1 ignored — lives as long as the app" and exits 1.
-
 ## `Pending`: work in progress settles
 
 **Use it** for a state that marks work in progress (`saving`, `status: "saving"`). **Not** for a
@@ -690,8 +555,8 @@ comment to the declaration that follows it; one written on the same line after a
   a spread of props, a read of a member declared as a getter (a member declared as a
   property is read as one, as far as the declared types say) and an element read that is read further (`xs[0].length`) are "not checked".
   `Promise.any` of no promise, or of promises that all reject, rejects. Calls known not to throw
-  are read as safe on the platform's own types only, with arguments whose types make them safe
-  (the closed list of `Release` above): `setTimeout`, `console`, `Math` on numbers, `String(x)` on
+  are read as safe on the platform's own types only, with arguments whose types make them safe:
+  `setTimeout`, `console`, `Math` on numbers, `String(x)` on
   a primitive, `new Map()`, `new Set(xs)` on an array of primitives, `new Error`, and array and
   string methods such as `map`, `push` or `trim`; a function of the project is read, and a call that starts a promise chain (`fetch(url).then(…)`)
   is read with the chain. A `try` catches what it awaits or calls inside it, not a promise it
@@ -760,6 +625,122 @@ An effect that runs once needs none of this, and TanStack Query, SWR and RTK Que
 requests. A loader with no signal states nothing; the add-on `react/effect-race` reports the
 clearest case as a warning.
 
+## NestJS: `current-user-type`: the user parameter has the strategy's type
+
+Stated by the return type of a Passport strategy's `validate()`. For each route, stateward reads
+the strategies behind its authentication guards (as `nestjs/convention/unauthenticated-route` reads them)
+and checks that the type of each parameter a current-user decorator gives (a
+`createParamDecorator` that returns `request.user`) accepts what `validate()` returns. Types are
+compared by the declaration they name, or property by property: two `User` types of two files
+differ, and `email: string | undefined` does not fit `email: string`. `Promise<T>` is awaited on
+each member of a union. A guard that overrides `handleRequest` gives its own return type instead
+(the default of `handleRequest<TUser = Reader>` counts), and its `null` must be accepted;
+`PassportModule.register({ property })` moves the user to another request key. On a route
+marked public the parameter must also accept `undefined`: the guard lets the request through
+before Passport runs. Run on NestJS 12.5.1 and @nestjs/passport 12.0.2 for each of these. The
+guarantee covers the routes the strategy authenticates.
+
+`nestjs/input-type-mismatch` reports, for example:
+
+> `user: User` on `GET /users/profile` is not what its guard sets: `JwtStrategy.validate()` returns `JwtPayload`
+
+Not checked, with the reason: a `validate()` with no declared return type or one that returns
+`any`; a strategy name that is not a string literal (in `PassportStrategy` or `AuthGuard`), or
+no strategy of that name in the project; another guard, interceptor or middleware of the
+project that also assigns `request.user`; a guard marked `__authenticates` that sets the user
+itself; a decorator that returns a value made from `request.user`, or reads its argument; a
+`request.user` read off `@Req()`; two properties whose types name declarations.
+
+What it does not prove: what the token holds at run time (the payload `validate()` receives is
+typed by the code, not checked), and the types of a guard that sets `request.user` without
+Passport.
+
+## NestJS: `guard-sets-user`: a guard lets a request through only after setting the user
+
+Stated by a guard class that implements a project type with the optional property
+`__authenticates` (the same marker `nestjs/convention/unauthenticated-route` reads), written
+`type AuthenticationGuard = { readonly __authenticates?: true } & object`: TypeScript does not let a
+class implement a type whose properties are all optional, and `& object` lifts that. stateward reads each
+`return` of `canActivate`: `false`, `super.canActivate(…)` of Passport's `AuthGuard`, and any
+value after `request.user = value` on every path before it are proven. The assignment must be a
+statement of its own, of a value whose type has no `undefined`, `null` or `false`; in a `try`,
+every `catch` must throw or return `false`. `return true` under an `if` that tests a public mark
+read with `Reflector` as true is the public path. The public mark it honours is the one whose
+key `canActivate` reads: a mark on a controller that it reads on the handler only is an error
+against it. A guard that extends Passport's `AuthGuard` is proven when its `handleRequest`,
+if it overrides it, throws (or returns an object) whenever there is no user: an `if` at its top
+whose condition is `!user` or an `||` with it (`if (err || !user) throw …`), not an `&&`;
+`await super.canActivate(context)` before `return true` counts as Passport's own check.
+
+`nestjs/convention/unauthenticated-route` reports, for example:
+
+> `HeaderGuard` lets a request through without setting `request.user`: `return true;`
+
+Not checked: a `canActivate` that returns another function's result, or that the guard class
+does not write itself; `return true` under a test that the mark is absent
+(`if (!this.reflector.get(…))`); a request not read from `switchToHttp().getRequest()` (a
+helper, a GraphQL context); a `handleRequest` that may return no user without throwing.
+
+What it does not prove: that the guard verifies the token. `request.user = jwt.decode(token)`
+passes without checking the signature; the guard's policy is outside what stateward reads.
+
+## NestJS: `typed-config`: every config read matches the validated type
+
+Stated by `ConfigModule.forRoot({ validate })` whose `validate` declares its return type. Each
+`ConfigService.get` is checked against that type, the same check as `nestjs/config-type-mismatch`: a
+key the type does not have, `get<T>` with another `T`, and a default of another type
+(`get("PORT", "3000")` for a `number`) are errors. Not checked: a key that is not a string
+literal; a key outside the type when `forRoot` also has `load`; a read on an untyped
+`ConfigService` (it returns `any`); each `process.env` read outside `validate` and `forRoot`.
+
+`nestjs/config-type-mismatch` reports, for example:
+
+> `PROT` is not a key of `Env`
+
+A Joi `validationSchema` is listed as not checked: Joi schemas have no output type.
+
+What it does not prove: that `validate` itself returns what its type says (that is
+TypeScript's check of its body), and config loaded with `registerAs`, which is not read yet.
+
+## NestJS: `singleton`: a provider stays one instance
+
+Stated by `@Injectable({ scope: Scope.DEFAULT })`, and by the classes Nest needs as singletons:
+a Passport strategy, a class with `@Cron`, `@Interval` or `@Timeout`, a `@Processor`, a gateway,
+a class with lifecycle hooks. stateward follows the scope chain as
+`nestjs/singleton-becomes-request-scoped` reads it, through transient providers (Nest builds one
+per consumer, so request scope reaches through them: NestJS 12.5.1), `forwardRef`, base class
+constructors, property injection, `useClass`, `useExisting` and factories; a dependency that
+makes it request-scoped is an error with the chain.
+
+`nestjs/singleton-becomes-request-scoped` reports, for example:
+
+> `Warmer` becomes request-scoped through `TenantContext` → `REQUEST`, so `onModuleInit` never runs
+
+Not checked: a dependency whose scope is not readable, named in the message: a token with no
+provider in the project, or a class from a package other than Nest's own and TypeORM (provide it
+in the project with `useFactory` or `useValue` to have it read).
+
+What it does not prove: a context id strategy that makes `durable` providers one instance per
+tenant.
+
+## NestJS invariants: handlers and routes
+
+The NestJS pack states two guarantees itself; `stateward guarantees` lists them at the app's
+`NestFactory.create` call, with the routes each covers:
+
+- **Handler parameters get their declared types,** as `nestjs/input-type-mismatch` checks
+  them (pipes, conversions, the current user), for routes whose pipes stateward reads: each of
+  its findings breaks it, and a place it cannot read is not checked. What a DTO's validators
+  accept is outside it: `validator-type-mismatch` and the other validator rules report that, and
+  their findings do not count here.
+- **Every route runs a guard the project states as authenticating, or is marked public,** for
+  routes declared in the project's source: every finding of
+  `nestjs/convention/unauthenticated-route` about a route breaks it. A guard counts only when the
+  project states it (`__authenticates`, or `authenticates: true` in `facts` for a package guard), so
+  the guarantee is listed only once the project states one. A guard of a package with no
+  `authenticates` line is not checked, once for the guard. Controllers that packages register are
+  not seen, so they are not covered.
+
 ## List them
 
 `stateward guarantees` lists every trait the code states, where it is stated, whether it is
@@ -774,12 +755,6 @@ ThemeContext: RequiredContext<Theme>  src/contexts.ts:6
     <Header>  src/Readers.tsx:4
     <Footer>  src/Readers.tsx:8
 
-watchFeed: Release  src/feed.ts:3
-  stated by the project's marker
-  proven for 1 caller
-  callers:
-    feed.ts  src/feed.ts:9
-
 session: Owned<{ user: string | null }>  src/session.ts:3
   stated by the project's marker
   not proven: 1 error
@@ -788,12 +763,8 @@ session: Owned<{ user: string | null }>  src/session.ts:3
     session.ts  src/session.ts:6
     toolbar.ts  src/toolbar.ts:9
 
-3 guarantees: 2 proven, 1 not proven. `stateward check` shows each error with the path to it.
+2 guarantees: 1 proven, 1 not proven. `stateward check` shows each error with the path to it.
 ```
-
-A release trait from a type or from facts is listed at each call, with its source: "stated by its
-type, `Disposable`", "stated by stateward's facts for rxjs", "stated by the config's facts for
-my-client".
 
 - **Proven**: its rule ran on every place it covers and found nothing against it, whatever the
   ignore comments and settings say.
@@ -804,7 +775,7 @@ my-client".
   finding that is silenced never makes a guarantee unused.
 - **Not checked**: its rule is not on yet (with `rollout`), or is off for a place it covers (the
   rule off, or an `overrides` entry); `stateward next` turns it on. Also a place the rule cannot
-  follow, such as a release only in a function nothing calls, or an `if` chain over an open union;
+  follow, such as a write only in a function nothing calls, or an `if` chain over an open union;
   the line says what it is.
 
 A finding against a stated value always counts against it. A rule that makes a finding says which
@@ -823,23 +794,23 @@ and "not proven" when `check` reports an error at it.
 
 ### Every reference is read, or listed as not checked
 
-For `Owned`, `Release`, `RequiredContext`, `SingleProvider`, `Stable`, `Pending`, `Opaque`, `OpenUnion` and the JSDoc tags, stateward lists every reference to the stated declaration, the way the
+For `Owned`, `RequiredContext`, `SingleProvider`, `Stable`, `Pending`, `Opaque`, `OpenUnion` and the JSDoc tags, stateward lists every reference to the stated declaration, the way the
 editor's "find all references" does: by the type checker, through imports, re-exports, renamed
 imports, destructured names and shorthand properties. Each reference must be read by the
 guarantee's rule. One the rule does not read is listed at its place as "not checked", with the
 code, what it does, and what to write instead:
 
 ```text
-on: Release  src/a.ts:3
+reset: Owned<{ n: number }>  src/a.ts:3
   stated by the project's marker
-  not checked: `["a"].map(on)` (given as an argument) is a use of `on` that stateward does not read for `Release`: write it the way `stateward explain ownership/resource-not-released` shows
-    src/a.ts:8  not checked: `["a"].map(on)` (given as an argument) is a use of `on` that stateward does not read for `Release`: write it the way `stateward explain ownership/resource-not-released` shows
+  not checked: `["a"].map(reset)` (given as an argument) is a use of `reset` that stateward does not read for `Owned`: write it the way `stateward explain ownership/state-written-outside-owner` shows
+    src/a.ts:8  not checked: `["a"].map(reset)` (given as an argument) is a use of `reset` that stateward does not read for `Owned`: write it the way `stateward explain ownership/state-written-outside-owner` shows
 ```
 
 So a way of using the value that no rule reads is "not checked", never "proven", and a
 guarantee reads "unused" only when nothing refers to it, or only imports, exports and types do
 ("unused: referenced only by imports or types"). A function stated by its return type that
-no rule lists (`async function on(): Promise<Release<…>>`) is listed as "not checked: `Release` is
+no rule lists (`async function on(): Promise<Opaque<string, "Id">>`) is listed as "not checked: `Opaque` is
 stated on a declaration no rule checks", with each of its references. What the type checker cannot connect by name (a
 value copied by a spread, assigned to a structural type) is not a reference: the rule follows the
 value from each reference instead, as its section says.

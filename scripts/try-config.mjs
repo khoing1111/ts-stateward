@@ -13,11 +13,22 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
  */
 export const ALL_ADDONS = [
   "react/effect-race",
-  "errors/narrow-try",
   "react-context/react-router",
   "react-context/dynamic-components",
   "react-context/value-changed-by-reader",
   "records/unchecked-key",
+  "errors/catch-hides-unexpected",
+  "errors/result-unchecked",
+  "nestjs/stateful-singleton",
+  "nestjs/error-becomes-500",
+  "nestjs/delete-returns-404",
+  "nestjs/validator-type-mismatch",
+  "typeorm/lost-update",
+  "typeorm/query-in-loop",
+  "typeorm/where-condition-dropped",
+  "typeorm/unstable-page-order",
+  "node/abort-signal-not-passed",
+  "node/external-data-not-validated",
 ];
 
 /**

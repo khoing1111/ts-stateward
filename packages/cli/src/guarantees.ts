@@ -57,7 +57,7 @@ export function formatGuaranteesPretty(proofs: readonly GuaranteeProof[], locate
   if (proofs.length === 0) {
     return [
       "No guarantee is stated in this project.",
-      "A guarantee is a trait the code states, such as `RequiredContext` (the react-context pack), `Owned` or `Release` (the ownership pack): stateward then proves it everywhere. See docs/user/guarantees.md.",
+      "A guarantee is a trait the code states, such as `RequiredContext` (the react-context pack), `Owned` (the ownership pack): stateward then proves it everywhere. See docs/user/guarantees.md.",
       "",
     ].join("\n");
   }

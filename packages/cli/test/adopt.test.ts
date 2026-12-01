@@ -349,7 +349,7 @@ describe("stateward check --group", { timeout: 20_000 }, () => {
   it("turns a group down to a warning through the config", async () => {
     writeFileSync(
       path.join(work, "stateward.config.mjs"),
-      'import { unions } from "@stateward/plugin-unions";\nimport { records } from "@stateward/plugin-records";\nexport default { preset: "recommended", plugins: [unions(), records()], include: ["src/**"], groups: { "unions/cases": "warning" } };\n',
+      'import { unions } from "@stateward/plugin-unions";\nimport { records } from "@stateward/plugin-records";\nexport default { preset: "recommended", plugins: [unions(), records()], include: ["src/**"], conventions: true, groups: { "unions/cases": "warning" } };\n',
     );
     const { code, stdout } = await run(["check", "--group", "unions/cases"]);
     expect(code).toBe(0);
@@ -358,7 +358,7 @@ describe("stateward check --group", { timeout: 20_000 }, () => {
 });
 
 describe("stateward init on a project with many findings", { timeout: 20_000 }, () => {
-  /** A project with `count` switches that hide a case behind a default, and no config yet. */
+  /** A project with `count` switches that miss a case, and no config yet. */
   function legacyProject(count: number): void {
     rmSync(path.join(work, "stateward.config.mjs"));
     // As in an app that installed stateward: the generated config imports "stateward".
@@ -372,7 +372,7 @@ describe("stateward init on a project with many findings", { timeout: 20_000 }, 
     const switches = Array.from(
       { length: count },
       (_, index) =>
-        `export function f${String(index)}(s: Status): string {\n  switch (s) {\n    case "idle":\n      return "i";\n    default:\n      return "o";\n  }\n}\n`,
+        `export function f${String(index)}(s: Status, out: (text: string) => void): void {\n  switch (s) {\n    case "idle":\n      out("i");\n      break;\n  }\n}\n`,
     );
     writeFileSync(
       path.join(work, "src", "more.ts"),
@@ -400,7 +400,7 @@ describe("stateward init on a project with many findings", { timeout: 20_000 }, 
       ].join("\n"),
     );
     expect(stdout).toContain(
-      "  28 findings across 2 rules: turning on one rule at a time (stateward plan, stateward next)",
+      "  26 findings across 2 rules: turning on one rule at a time (stateward plan, stateward next)",
     );
     expect(stdout).toContain(NEXT_FIRST_RULE);
     // The generated config works: plan reads it and nothing is on yet.

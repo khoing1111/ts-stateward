@@ -12,15 +12,14 @@ type ErrorsKey = keyof ReturnType<typeof errors>["rules"];
  * whether it is a project rule.
  */
 const EXPECTED: readonly (readonly [ErrorsKey, Severity, RuleTier, Severity, boolean])[] = [
-  ["catch-hides-unexpected", "error", "core", "error", false],
+  ["catch-hides-unexpected", "error", "addon", "error", false],
   ["finally-can-throw", "error", "core", "error", false],
   ["catch-misses-error", "error", "core", "error", true],
   ["throws-doc-mismatch", "error", "core", "error", true],
   ["render-throw-without-boundary", "warning", "core", "warning", true],
   ["must-handle-error", "error", "core", "error", true],
-  ["narrow-try", "warning", "addon", "warning", true],
   ["result-ignored", "error", "core", "error", false],
-  ["result-unchecked", "warning", "core", "warning", false],
+  ["result-unchecked", "warning", "addon", "warning", false],
 ];
 
 /** The React boundary rule has one app per case. */
@@ -31,7 +30,7 @@ function fixtureOf(key: ErrorsKey, kind: "flagged" | "not-flagged"): string {
 }
 
 describe("errors", () => {
-  it("is a plugin named errors with its ten rules, a hover and its library facts", () => {
+  it("is a plugin named errors with its eight rules, a hover and its library facts", () => {
     const plugin = errors();
     expect(plugin.name).toBe("errors");
     expect(Object.keys(plugin.rules)).toEqual(EXPECTED.map(([key]) => key));
@@ -55,7 +54,6 @@ describe("errors", () => {
       "callers",
       "render",
       "callers",
-      "catch",
       "callers",
       "callers",
     ]);
@@ -66,17 +64,7 @@ describe("errors", () => {
     expect(rules["catch-misses-error"].meta.needsJsDoc).toBe(true);
     expect(rules["throws-doc-mismatch"].meta.needsJsDoc).toBe(true);
     expect(rules["render-throw-without-boundary"].meta.needsJsDoc).toBe(true);
-    expect(rules["narrow-try"].meta.needsJsDoc).toBe(true);
     expect(rules["catch-hides-unexpected"].meta.needsJsDoc).toBeUndefined();
-  });
-
-  it("makes narrow-try an add-on, silent until listed", () => {
-    const rules = errors().rules;
-    expect(rules["narrow-try"].meta.addon).toBe("narrow-try");
-    for (const key of ["narrow-try"] as const) {
-      const { findings } = checkFixture(fixture(`${key}/flagged`), [errors()]);
-      expect(findings.filter((finding) => finding.ruleId === `errors/${key}`)).toEqual([]);
-    }
   });
 
   it("marks result-unchecked as a heuristic", () => {
@@ -98,7 +86,17 @@ describe("errors", () => {
       expect(explain).toContain(`# errors/${key}`);
       expect(explain).toContain("example-bad");
       expect(explain).toContain("example-good");
-      expect(explain).toContain(`rules: { "errors/${key}": "off" }`);
+      expect(explain).toContain(
+        tier === "addon" ? `addons: ["errors/${key}"]` : `rules: { "errors/${key}": "off" }`,
+      );
+    },
+  );
+
+  it.each(EXPECTED.filter(([, , tier]) => tier === "addon"))(
+    "%s is off under `recommended` until its add-on is listed",
+    (key) => {
+      const { findings } = checkFixture(fixtureOf(key, "flagged"), [errors()]);
+      expect(findings.filter((finding) => finding.ruleId === `errors/${key}`)).toEqual([]);
     },
   );
 

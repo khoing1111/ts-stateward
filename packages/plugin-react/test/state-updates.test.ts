@@ -12,17 +12,19 @@ const findings = (dir: string): Shown[] => shown(dir, check(dir, {}, [plugin]));
 const ofRule = (rule: string, dir: string = STATE_UPDATES): Shown[] =>
   findings(dir).filter((finding) => finding.rule === `react/${rule}`);
 
+/** A listener added with a method `listenerMethods` lists (`chat.on`), not by default. */
+const chatListener: Shown = {
+  rule: "react/closure-reads-stale-state",
+  severity: "warning",
+  file: "ChatRoom.tsx",
+  at: "setMessages([...messages, message])",
+  message: "the listener reads a stale `messages`: the value from an earlier render",
+  hint: "pass an updater, which gets the latest value: `setMessages((messages) => [...messages, message])` (quick fix)",
+  notes: [],
+  fixes: ["ChatRoom.tsx@345: (messages) => [...messages, message]"],
+};
+
 const stale: Shown[] = [
-  {
-    rule: "react/closure-reads-stale-state",
-    severity: "warning",
-    file: "ChatRoom.tsx",
-    at: "setMessages([...messages, message])",
-    message: "the listener reads a stale `messages`: the value from an earlier render",
-    hint: "pass an updater, which gets the latest value: `setMessages((messages) => [...messages, message])` (quick fix)",
-    notes: [],
-    fixes: ["ChatRoom.tsx@345: (messages) => [...messages, message]"],
-  },
   {
     rule: "react/closure-reads-stale-state",
     severity: "warning",
@@ -81,7 +83,7 @@ const staleUnknown: Shown[] = [
 
 const indexKeys: Shown[] = [
   {
-    rule: "react/index-key-on-reordered-list",
+    rule: "react/convention/index-key-on-reordered-list",
     severity: "warning",
     file: "TodoList.tsx",
     at: "index",
@@ -96,7 +98,7 @@ const indexKeys: Shown[] = [
     fixes: [],
   },
   {
-    rule: "react/index-key-on-reordered-list",
+    rule: "react/convention/index-key-on-reordered-list",
     severity: "warning",
     file: "TodoList.tsx",
     at: "`todo-${i}`",
@@ -111,7 +113,7 @@ const indexKeys: Shown[] = [
     fixes: [],
   },
   {
-    rule: "react/index-key-on-reordered-list",
+    rule: "react/convention/index-key-on-reordered-list",
     severity: "warning",
     file: "TodoList.tsx",
     at: "i",
@@ -126,7 +128,7 @@ const indexKeys: Shown[] = [
     fixes: [],
   },
   {
-    rule: "react/index-key-on-reordered-list",
+    rule: "react/convention/index-key-on-reordered-list",
     severity: "warning",
     file: "TodoList.tsx",
     at: "String(index)",
@@ -154,7 +156,7 @@ const compiled: Shown[] = [
     fixes: ["Counter.tsx@177: (count) => count + 1"],
   },
   {
-    rule: "react/index-key-on-reordered-list",
+    rule: "react/convention/index-key-on-reordered-list",
     severity: "warning",
     file: "TodoList.tsx",
     at: "index",
@@ -182,6 +184,20 @@ describe("react/closure-reads-stale-state: a counter, a countdown, a pager, a ch
     expect(at).not.toContain("setMessages((messages) => [...messages, message])");
     expect(at).toHaveLength(stale.length + staleUnknown.length);
   });
+  it("reads a method as a listener only when `listenerMethods` lists it", () => {
+    const listed = shown(
+      STATE_UPDATES,
+      check(
+        STATE_UPDATES,
+        { "react/closure-reads-stale-state": ["warning", { listenerMethods: ["on"] }] },
+        [plugin],
+      ),
+    ).filter(
+      (finding) =>
+        finding.rule === "react/closure-reads-stale-state" && finding.severity !== "unknown",
+    );
+    expect(listed).toEqual([chatListener, ...stale]);
+  });
   it("is not checked (info) when the dependency array is not written in the call", () => {
     expect(
       ofRule("closure-reads-stale-state").filter((finding) => finding.severity === "unknown"),
@@ -205,25 +221,25 @@ describe("react/closure-reads-stale-state: a counter, a countdown, a pager, a ch
   });
 });
 
-describe("react/index-key-on-reordered-list: a todo list, a feed, a log", () => {
+describe("react/convention/index-key-on-reordered-list: a todo list, a feed, a log", () => {
   it("reports key={index} on a list that is filtered, sorted or added to at the front", () => {
-    expect(ofRule("index-key-on-reordered-list")).toEqual(indexKeys);
+    expect(ofRule("convention/index-key-on-reordered-list")).toEqual(indexKeys);
   });
   it("says nothing of an id key, a list that is only appended to, or a fixed list", () => {
-    const names = ofRule("index-key-on-reordered-list").map((finding) => finding.hint);
+    const names = ofRule("convention/index-key-on-reordered-list").map((finding) => finding.hint);
     expect(names).toHaveLength(4);
-    expect(ofRule("index-key-on-reordered-list").map((finding) => finding.at)).not.toContain(
-      "todo.id",
-    );
+    expect(
+      ofRule("convention/index-key-on-reordered-list").map((finding) => finding.at),
+    ).not.toContain("todo.id");
   });
   it("writes `.id` only where the item has one: a list of strings is keyed by the item", () => {
     // `todos` is a `string[]` in the compiled fixture: `todo.id` would not compile.
-    const [strings] = ofRule("index-key-on-reordered-list", COMPILED);
+    const [strings] = ofRule("convention/index-key-on-reordered-list", COMPILED);
     expect(strings?.hint).toContain("`key={todo}`");
     expect(strings?.hint).not.toContain("todo.id");
   });
   it("stays on with the React Compiler", () => {
-    expect(ofRule("index-key-on-reordered-list", COMPILED)).toEqual(
+    expect(ofRule("convention/index-key-on-reordered-list", COMPILED)).toEqual(
       compiled.filter((finding) => finding.rule.endsWith("index-key-on-reordered-list")),
     );
   });

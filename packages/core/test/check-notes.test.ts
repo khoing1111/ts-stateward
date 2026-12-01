@@ -3,7 +3,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LOOSE_NULLS_FIX, advance, buildPlan, check, parseConfig } from "../src/internal.js";
+import {
+  LOOSE_NULLS_FIX,
+  advance,
+  buildPlan,
+  check,
+  emptyCache,
+  parseConfig,
+  parseSnapshot,
+  toSnapshot,
+} from "../src/internal.js";
 import type { CheckResult, Config, FileRule, Plugin } from "../src/internal.js";
 
 // User trial 1.0.2 (ts-0001): without the app's packages every React rule was silent and `plan`
@@ -47,13 +56,21 @@ const plain: FileRule = {
 
 const pack: Plugin = { name: "lib", description: "lib", rules: { uses: needsLib, other: plain } };
 
-function project(compilerOptions: Record<string, unknown>): Config {
+/** A file that uses the library: it imports it. */
+const USES_LIB = 'import "some-lib";\nexport function f() {\n  return 1;\n}\n';
+
+function project(
+  compilerOptions: Record<string, unknown>,
+  files: Record<string, string> = { "a.ts": USES_LIB },
+): Config {
   writeFileSync(
     path.join(dir, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { noEmit: true, ...compilerOptions }, include: ["src"] }),
   );
   mkdirSync(path.join(dir, "src"));
-  writeFileSync(path.join(dir, "src", "a.ts"), "export function f() {\n  return 1;\n}\n");
+  for (const [name, text] of Object.entries(files)) {
+    writeFileSync(path.join(dir, "src", name), text);
+  }
   const parsed = parseConfig({ preset: "recommended", plugins: [pack] }, dir);
   if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
   return parsed.value;
@@ -81,6 +98,86 @@ describe("check: rules whose library's types are missing", () => {
     ]);
     installTypes();
     expect(check({ config, cwd: dir }).notes).toBeUndefined();
+  });
+
+  it("say nothing when no file imports the library: installing its types would not help", () => {
+    const config = project(
+      {},
+      {
+        "a.ts": "export function f() {\n  return 1;\n}\n",
+        // The name in a string or a comment is not an import.
+        "b.ts": '// some-lib\nexport const name = "some-lib";\n',
+      },
+    );
+    const result = check({ config, cwd: dir });
+    expect(result.notes).toBeUndefined();
+    expect(result.findings.filter((one) => one.ruleId === "lib/uses")).toHaveLength(1);
+  });
+
+  it("are the same when a later run replays the recorded program from the cache", () => {
+    for (const [text, expected] of [
+      [USES_LIB, [["lib/uses"]]],
+      ["export function f() {\n  return 1;\n}\n", undefined],
+    ] as const) {
+      rmSync(path.join(dir, "src"), { recursive: true, force: true });
+      const config = project({}, { "a.ts": text });
+      const first = emptyCache();
+      const cold = check({ config, cwd: dir, cache: first });
+      expect(first.programs.size).toBe(1);
+      const cache = parseSnapshot(JSON.parse(JSON.stringify(toSnapshot(first))));
+      const warm = check({ config, cwd: dir, cache });
+      expect(cache.changed).toBe(false);
+      expect(warm.notes?.missingTypes.map((one) => one.rules)).toEqual(expected);
+      expect(cold.notes?.missingTypes.map((one) => one.rules)).toEqual(expected);
+    }
+  });
+
+  it("count every form of import: a subpath, `import()`, `require`, an import type", () => {
+    for (const text of [
+      'import { x } from "some-lib/sub";\nexport const y = x;\n',
+      'export const load = () => import("some-lib");\n',
+      'import lib = require("some-lib");\nexport const y = lib;\n',
+      'export type T = import("some-lib").X;\n',
+      'export * from "some-lib";\n',
+    ]) {
+      rmSync(path.join(dir, "src"), { recursive: true, force: true });
+      const config = project({ module: "nodenext" }, { "a.ts": text });
+      expect(check({ config, cwd: dir }).notes?.missingTypes.map((one) => one.rules)).toEqual([
+        ["lib/uses"],
+      ]);
+    }
+  });
+
+  it("count the JSX runtime a file with JSX imports", () => {
+    const jsxLib: Plugin = {
+      name: "lib",
+      description: "lib",
+      rules: {
+        uses: {
+          ...needsLib,
+          meta: { ...needsLib.meta, needsTypes: { library: "React", modules: ["react"] } },
+        },
+      },
+    };
+    const files = { "a.tsx": "export const A = () => <div />;\n" };
+    for (const [jsx, expected] of [
+      ["react-jsx", ["lib/uses"]],
+      ["react", ["lib/uses"]],
+      ["preserve", undefined],
+    ] as const) {
+      rmSync(path.join(dir, "src"), { recursive: true, force: true });
+      writeFileSync(
+        path.join(dir, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { noEmit: true, jsx }, include: ["src"] }),
+      );
+      mkdirSync(path.join(dir, "src"));
+      for (const [name, text] of Object.entries(files))
+        writeFileSync(path.join(dir, "src", name), text);
+      const parsed = parseConfig({ preset: "recommended", plugins: [jsxLib] }, dir);
+      if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+      const notes = check({ config: parsed.value, cwd: dir }).notes;
+      expect(notes?.missingTypes[0]?.rules).toEqual(expected);
+    }
   });
 
   it("are never clean in the plan, and `next` does not turn them on as clean", () => {

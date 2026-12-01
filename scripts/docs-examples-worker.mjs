@@ -8,9 +8,19 @@ const { root, ids } = workerData;
 const packs = await loadPacks(root);
 const results = [];
 for (const id of ids) {
-  const [name, key] = id.split("/");
+  // `pack/rule`, or `pack/convention/rule`: the key is everything after the pack.
+  const slash = id.indexOf("/");
+  const name = id.slice(0, slash);
+  const key = id.slice(slash + 1);
   const plugin = packs.find((pack) => pack.plugin.name === name)?.plugin;
   if (plugin === undefined) throw new Error(`no pack ${name}`);
-  results.push([id, await exampleOutput(root, plugin, key, plugin.rules[key].meta.explain)]);
+  const rule = plugin.rules[key];
+  // The packs whose analyses the rule reads (`errors/throws`) are in its examples' config.
+  const publishers = (rule.kind === "project" ? (rule.reads ?? []) : []).map((read) => {
+    const publisher = packs.find((pack) => pack.plugin.name === read.split("/")[0])?.plugin;
+    if (publisher === undefined) throw new Error(`${id} reads ${read}: no such pack`);
+    return publisher;
+  });
+  results.push([id, await exampleOutput(root, plugin, key, rule.meta.explain, publishers)]);
 }
 parentPort?.postMessage(results);

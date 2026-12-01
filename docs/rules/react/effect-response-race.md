@@ -65,7 +65,6 @@ The effect starts a request every time `userId` changes, and nothing stops the o
 A function whose parameters take an `AbortSignal`, directly or as `signal` in an options object (`fetch(url, { signal })`, axios's `signal`, your own `fetchUser(id, signal)`), says it can be cancelled. For every call to one in an effect whose answer sets state (after an `await`, in a `.then`, or through a function of the component that sets state), the rule proves that the call gets the signal of an `AbortController` the effect creates and aborts in its cleanup on every path (an abort under an `if` is not proven), or that every write checks a flag the cleanup sets. A loader of the project is listed by `stateward guarantees` ("latest wins"), and each finding about a call to it stands against it. What it cannot prove is an error that names the missing step. A signal received by a function written in the effect (`async function load(signal)`) counts when every call of it passes the effect's signal. It is silent on:
 
 - an effect that runs once (an empty dependency list, or dependencies that keep their identity): no newer request can overtake it;
-- the calls of TanStack Query, SWR and RTK Query, which manage their own cancellation;
 - a `catch` that sets state when the request is aborted: test `signal.aborted` there;
 - calls that take no signal, unless you list the add-on below.
 
@@ -73,7 +72,11 @@ It stays on with the React Compiler, which does not change effects.
 
 ## Getting the best from it
 
-Give your loaders a `signal` parameter and pass it on to `fetch`: the rule then proves every effect that calls them. Name your hooks whose values keep their identity in `stableHooks` (shared with `react/dependency-changes-every-render`).
+Give your loaders a `signal` parameter and pass it on to `fetch`: the rule then proves every effect that calls them. Name your hooks whose values keep their identity in `stableHooks` (shared with `react/dependency-changes-every-render`). When only part of a hook's result keeps it, name that member: `"use*Query.refetch"` for a property, `"use*Mutation[0]"` for the first element of the array it returns; the rest of the result (`data`) still changes. RTK Query's hooks, as 1.2 read them:
+
+```ts
+rules: { "react/dependency-changes-every-render": ["warning", { stableHooks: ["use*Query.refetch", "use*Mutation[0]", "useLazy*Query[0]"] }] }
+```
 
 ### Calls that cannot be cancelled
 
@@ -94,6 +97,6 @@ Options, set as `rules: { "react/effect-response-race": ["error", { … }] }`:
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `notRequests` | list of strings | `[]` | Awaited calls that are not requests, so a late answer cannot happen (sleep, delay, wait*; globs on the name as called). Read by the `react/effect-race` add-on. |
-| `stableHooks` | list of strings | `[]` | Hooks (names or globs) whose values keep their identity; this rule also reads the `stableHooks` of `react/dependency-changes-every-render`, so set it there once. |
+| `stableHooks` | list of strings | `[]` | Hooks (names or globs) whose values keep their identity, or one member of their result (`use*Query.refetch`, `use*Mutation[0]`); this rule also reads the `stableHooks` of `react/dependency-changes-every-render`, so set it there once. |
 
 Core rule: error under `recommended` and `strict`. It checks more with the add-ons `react/effect-race`. Group: `react/effects`.

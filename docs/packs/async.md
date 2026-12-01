@@ -16,10 +16,10 @@ Each rule's page has its options and what it does not catch. One rule or a whole
 
 ## Rules
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [handler-rejection-lost](../rules/async/handler-rejection-lost.md) | an async `onClick`, listener or timer callback whose failure is never caught | No code awaits an event handler or a timer callback, so its failure is an unhandled rejection the user never sees; a `catch` inside it can show the error. | Core | error | error |
-| [pending-state-stuck-on-failure](../rules/async/pending-state-stuck-on-failure.md) | a "loading" state set before an `await` that stays set when the call fails (guess) | When the awaited call fails, a state set to "loading" before it stays set and the spinner shows until reload; resetting it in `finally` prevents that. | Core | warning | warning |
+| [pending-state-stuck-on-failure](../rules/async/pending-state-stuck-on-failure.md) | a "loading" state set before an `await` that stays set when the call fails (heuristic) | When the awaited call fails, a state set to "loading" before it stays set and the spinner shows until reload; resetting it in `finally` prevents that. | Core | warning | warning |
 
 ## [handler-rejection-lost](../rules/async/handler-rejection-lost.md)
 

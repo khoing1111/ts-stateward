@@ -320,24 +320,3 @@ export function implementationId(configFile: string): string {
   }
   return id;
 }
-
-const codeIds = new Map<string, string>();
-
-/**
- * The id of the code of the package `moduleUrl` belongs to, with core's (as `computeImplementationId`
- * hashes them): what a plugin computed and cached outside a project (the library facts cache) is
- * read back only by the same code. Once per package and process.
- */
-export function packageCodeId(moduleUrl: string): string {
-  const root = packageRootOf(path.dirname(fileURLToPath(moduleUrl)));
-  const key = root ?? moduleUrl;
-  let id = codeIds.get(key);
-  if (id === undefined) {
-    const coreRoot = packageRootOf(path.dirname(fileURLToPath(import.meta.url)));
-    id = sha1(
-      [coreRoot, root].map((one) => (one === undefined ? "?" : packageHash(real(one)))).join("\n"),
-    );
-    codeIds.set(key, id);
-  }
-  return id;
-}

@@ -1,5 +1,3 @@
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { defineConfig } from "vitest/config";
 
 /**
@@ -8,12 +6,7 @@ import { defineConfig } from "vitest/config";
  * for each of the ~170 files spends about a quarter of the run loading the packs again. A new test
  * file is shared unless it is named here.
  */
-const ISOLATED = [
-  "packages/cli/test/deps.test.ts",
-  "packages/core/test/package-cache.test.ts",
-  "packages/language-server/test/memory.test.ts",
-  "packages/plugin-errors/test/library-facts.test.ts",
-];
+const ISOLATED = ["packages/language-server/test/memory.test.ts"];
 
 const EXCLUDED = ["**/node_modules/**", "**/dist/**", "**/fixtures/**"];
 
@@ -22,8 +15,6 @@ const common = {
   // libraries, which on a busy machine can take longer than vitest's default 5 seconds.
   testTimeout: 30_000,
   hookTimeout: 30_000,
-  // Library facts are cached per machine (~/.cache/stateward/packages): tests never write there.
-  env: { STATEWARD_PACKAGE_CACHE_DIR: path.join(tmpdir(), "stateward-test-package-cache") },
   // Loads every pack's rule modules: a test checks a fixture synchronously (vitest.setup.ts).
   setupFiles: ["./vitest.setup.ts"],
 };

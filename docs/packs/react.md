@@ -16,7 +16,7 @@ Each rule's page has its options and what it does not catch. One rule or a whole
 
 ## Rules
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
 | [effect-copies-derived-value](../rules/react/effect-copies-derived-value.md) | an effect that only copies a value computed from props or state into state | Copying a computed value into state in an effect adds a render that shows the old value first; computing it while rendering shows the new value at once. | Core | warning | warning |
 | [effect-loops](../rules/react/effect-loops.md) | an effect that sets, every time it runs, a state it depends on: a render loop | An effect that sets one of its own dependencies to a new value each time it runs triggers itself again, so the component renders without end. | Core | error | error |
@@ -24,7 +24,7 @@ Each rule's page has its options and what it does not catch. One rule or a whole
 | [effect-response-race](../rules/react/effect-response-race.md) | an effect that calls a loader taking an `AbortSignal` and does not abort it in its cleanup | Without an abort in the cleanup, the response to an old request can arrive after a newer one and replace the newer data on screen. | Core | error | error |
 | [timer-runs-after-unmount](../rules/react/timer-runs-after-unmount.md) | a timer kept in a ref, never cleared on unmount, that navigates or calls out later | A timer kept in a ref and not cleared on unmount still runs after the component is gone, and can navigate or call out from a page the user left. | Core | warning | warning |
 | [dependency-changes-every-render](../rules/react/dependency-changes-every-render.md) | an effect or memo dependency that a hook in the project creates anew on every render | A dependency that a hook in the project creates on every render makes the effect or `useMemo` run on every render, and a `memo` child render every time. | Core | warning | warning |
-| [index-key-on-reordered-list](../rules/react/index-key-on-reordered-list.md) | `key={index}` on a list that is filtered, sorted or added to at the front (guess) | With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item. | Core | warning | warning |
+| [convention/index-key-on-reordered-list](../rules/react/convention/index-key-on-reordered-list.md) | `key={index}` on a list that is filtered, sorted or added to at the front (heuristic) | With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item. | Convention | warning | warning |
 | [closure-reads-stale-state](../rules/react/closure-reads-stale-state.md) | a timer, listener or callback that sets state from a value captured in an old render | A timer or listener created in an earlier render reads the state of that render; setting state from it overwrites newer values, which an updater avoids. | Core | warning | warning |
 | [state-copies-prop](../rules/react/state-copies-prop.md) | a state copied from a prop and kept in sync by an effect | A state that copies a prop, kept in sync by an effect, differs from the prop for one render after each change and can overwrite what the user typed. | Core | warning | warning |
 
@@ -176,7 +176,7 @@ Fix: make the value stable where the hook creates it, in `cart.ts`, which fixes 
 
 Core rule: warning under `recommended` and `strict`. Group: `react/render`.
 
-## [index-key-on-reordered-list](../rules/react/index-key-on-reordered-list.md)
+## [convention/index-key-on-reordered-list](../rules/react/convention/index-key-on-reordered-list.md)
 
 With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item.
 
@@ -194,12 +194,12 @@ export function Todos({ initial }: { initial: Todo[] }) {
 ```
 
 ```text
-warning[react/index-key-on-reordered-list]: list keyed by index, but `todos` is filtered: a row that keeps state can move it to another item
+warning[react/convention/index-key-on-reordered-list]: list keyed by index, but `todos` is filtered: a row that keeps state can move it to another item
 ```
 
 Fix: key each row by something that belongs to the item and does not change.
 
-Core rule: warning under `recommended` and `strict`. It judges from patterns in the code, not only from types, so it can be wrong: it is never an error unless you make it one. Group: `react/render`.
+Convention rule: it checks a team convention, not a fact about the code, so no preset turns it on. Turn it on with `conventions: true` (every convention rule of the loaded packs), or alone with `rules: { "react/convention/index-key-on-reordered-list": "warning" }`; then warning under `recommended` and `strict`. It judges from patterns in the code, not only from types, so it can be wrong: it is never an error unless you make it one. Group: `react/render`.
 
 ## [closure-reads-stale-state](../rules/react/closure-reads-stale-state.md)
 

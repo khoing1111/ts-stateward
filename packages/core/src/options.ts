@@ -38,7 +38,12 @@ type SpecsOf<R extends PluginRule> = NonNullable<R["meta"]["options"]>;
  * rule typed as the wide `Rule` takes any name, because nothing says which exist.
  */
 export type ConfigOptionsOf<R extends PluginRule> =
-  SpecsOf<R> extends NoOptions ? NoOptions : Partial<OptionsOf<SpecsOf<R>>>;
+  SpecsOf<R> extends NoOptions ? NoOptions : Partial<OptionsOf<UserSpecs<SpecsOf<R>>>>;
+
+/** The specs a config may set: all but those only stateward sets (`internal`). */
+type UserSpecs<S extends OptionSpecs> = {
+  [K in keyof S as S[K] extends { internal: true } ? never : K]: S[K];
+};
 
 /** The rule of `P` (a plugin, or a union of plugins) whose id is `Id`. */
 type RuleById<P extends Plugin, Id extends string> = P extends Plugin
@@ -80,7 +85,13 @@ function optionString(input: {
 }
 
 export const option = {
-  boolean(input: { default: boolean; description: string }): BooleanOption {
+  /**
+   * With `convention: true`, `conventions: true` in the config turns it on; with `internal: true`,
+   * only stateward sets it (`BooleanOption`).
+   */
+  boolean<
+    const I extends { default: boolean; description: string; convention?: true; internal?: true },
+  >(input: I): BooleanOption & Pick<I, "internal"> {
     return { kind: "boolean", ...input };
   },
   number(input: {
@@ -237,6 +248,11 @@ function accepts(spec: OptionSpec, value: unknown): value is OptionValue {
   }
 }
 
+/** Whether only stateward sets the option (`BooleanOption.internal`). */
+function isInternal(spec: OptionSpec | undefined): boolean {
+  return spec?.kind === "boolean" && spec.internal === true;
+}
+
 /** Why `value` is not a valid value of `spec`, as "must be …, got …"; undefined when it is. */
 export function optionProblem(spec: OptionSpec, value: unknown): string | undefined {
   return accepts(spec, value)
@@ -245,9 +261,16 @@ export function optionProblem(spec: OptionSpec, value: unknown): string | undefi
 }
 
 /** The default of every option: what a rule receives when the config sets nothing. */
-export function defaultOptions(specs: OptionSpecs | undefined): Options {
+/**
+ * Every option at its default; with `conventions` (the config's `conventions: true`), an option
+ * marked `convention` is true.
+ */
+export function defaultOptions(specs: OptionSpecs | undefined, conventions = false): Options {
   return Object.fromEntries(
-    Object.entries(specs ?? {}).map(([name, spec]) => [name, spec.default]),
+    Object.entries(specs ?? {}).map(([name, spec]) => [
+      name,
+      conventions && spec.kind === "boolean" && spec.convention === true ? true : spec.default,
+    ]),
   );
 }
 
@@ -260,6 +283,7 @@ export function parseRuleOptions(
   specs: OptionSpecs | undefined,
   given: unknown,
   errors: string[],
+  conventions = false,
 ): Options {
   const declared = specs ?? {};
   const where = `rules["${ruleId}"]`;
@@ -267,13 +291,13 @@ export function parseRuleOptions(
     errors.push(
       `${where}: options must be an object of option names to values, got ${describeGiven(given)}`,
     );
-    return defaultOptions(specs);
+    return defaultOptions(specs, conventions);
   }
-  const names = Object.keys(declared);
-  const values: Record<string, OptionValue> = { ...defaultOptions(specs) };
+  const names = Object.keys(declared).filter((name) => !isInternal(declared[name]));
+  const values: Record<string, OptionValue> = { ...defaultOptions(specs, conventions) };
   for (const [name, value] of Object.entries(given)) {
     const spec = declared[name];
-    if (spec === undefined) {
+    if (spec === undefined || isInternal(spec)) {
       errors.push(
         names.length === 0
           ? `${where} takes no options, got "${name}"`

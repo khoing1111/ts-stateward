@@ -12,6 +12,8 @@ const load = {
 export function records() {
   return definePlugin({
     name: "records",
+    // 1.2.0 gave this rule a name that says what is wrong.
+    renamed: { "records/table-type-too-loose": "records/ambiguous-table" },
     description:
       "Lookup tables and records keyed by a union have every key, once, under a type that names them.",
     rules: {

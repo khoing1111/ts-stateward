@@ -1,0 +1,1 @@
+{ "name": "mapped-two", "private": true, "dependencies": { "@nestjs/common": "^12.5.1", "@nestjs/mapped-types": "^2.0.2" } }

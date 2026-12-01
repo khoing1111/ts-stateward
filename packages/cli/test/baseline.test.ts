@@ -108,6 +108,30 @@ describe("stateward baseline", { timeout: 30_000 }, () => {
     );
   });
 
+  it("does not accept a finding about an ignore comment, and drops one an older baseline has", async () => {
+    edit((text) => `// stateward-ignore unions/ambiguous-discriminant: old\n${text}`);
+    const made = await run(["baseline"]);
+    expect(made.stdout).toBe(
+      "baselined 3 findings in 1 file; only new ones will fail from now on\n",
+    );
+    expect(entries().map((entry) => entry.ruleId)).not.toContain("stateward/ignore");
+    // `check --fix` edits the comment; until then `check` shows it.
+    expect((await run(["check"])).stdout).toContain("warning[stateward/ignore]");
+    const old: unknown = JSON.parse(readFileSync(baselinePath(), "utf8"));
+    const findings: unknown =
+      typeof old === "object" && old !== null ? Reflect.get(old, "findings") : undefined;
+    const kept: unknown[] = Array.isArray(findings) ? findings : [];
+    const legacy = {
+      ruleId: "stateward/ignore",
+      file: "src/status.ts",
+      fingerprint: "0123456789abcdef",
+      message: "m",
+    };
+    writeFileSync(baselinePath(), JSON.stringify({ version: 2, findings: [...kept, legacy] }));
+    await run(["baseline"]);
+    expect(entries().map((entry) => entry.ruleId)).not.toContain("stateward/ignore");
+  });
+
   it("--no-baseline shows everything", async () => {
     await run(["baseline"]);
     const all = await run(["check", "--no-baseline"]);

@@ -10,6 +10,7 @@ import {
   type Literal,
   type ReadOutcome,
   type TextEdit,
+  type TypeShape,
 } from "@stateward/core";
 import {
   alwaysRunning,
@@ -154,6 +155,81 @@ function allowances(statements: readonly ts.Statement[], subject: string, ctx: F
     }
   }
   return found;
+}
+
+/** The literal labels a shape holds: a literal, or a union of literals; undefined for any other shape. */
+function literalLabels(shape: TypeShape): string[] | undefined {
+  if (shape.kind === "literal") return [shape.literal.label];
+  if (shape.kind !== "union") return undefined;
+  const labels: string[] = [];
+  for (const member of shape.members) {
+    const inner = literalLabels(member);
+    if (inner === undefined) return undefined;
+    labels.push(...inner);
+  }
+  return labels;
+}
+
+/** The labels of `tag` in each object member of a shape; undefined when a member has no literal `tag`. */
+function tagLabels(shape: TypeShape, tag: string): string[] | undefined {
+  const members = shape.kind === "union" ? shape.members : [shape];
+  const labels: string[] = [];
+  for (const member of members) {
+    if (member.kind !== "object") return undefined;
+    const property = member.properties.find((one) => one.name === tag);
+    const inner = property === undefined ? undefined : literalLabels(property.shape);
+    if (inner === undefined) return undefined;
+    labels.push(...inner);
+  }
+  return labels;
+}
+
+/**
+ * The cases a use in the `default` proves handled: the subject (or, for `switch (event.type)`, the
+ * object it is read from) put where TypeScript checks it against a type, read from that place's
+ * contextual type (a typed variable, a typed parameter, `satisfies`). The proof holds when that
+ * type holds only cases no `case` names and no other member: a new member of the union then fails
+ * to compile there. A use checked against a wider type (the whole union) proves nothing.
+ */
+function contextualProofs(
+  statements: readonly ts.Statement[],
+  subject: ts.Expression,
+  literals: readonly Literal[],
+  covered: ReadonlySet<string>,
+  ctx: FileContext,
+): Set<string> {
+  const proved = new Set<string>();
+  const subjectText = compactText(stripParentheses(subject), ctx.sourceFile);
+  const bare = stripParentheses(subject);
+  const owner = ts.isPropertyAccessExpression(bare) ? bare.expression : undefined;
+  const ownerText = owner === undefined ? undefined : compactText(owner, ctx.sourceFile);
+  const tag = ts.isPropertyAccessExpression(bare) ? bare.name.text : undefined;
+  const known = new Set(literals.map((literal) => literal.label));
+  const consider = (node: ts.Expression): void => {
+    const text = compactText(node, ctx.sourceFile);
+    const isSubject = text === subjectText;
+    const isOwner = ownerText !== undefined && text === ownerText;
+    if (!isSubject && !isOwner) return;
+    // `event.type` itself is a read of the tag, not a use of `event`.
+    const parent = node.parent;
+    if (ts.isPropertyAccessExpression(parent) && parent.expression === node) return;
+    const shape = ctx.types.typeShapeOf(node, "contextual");
+    if (shape === undefined) return;
+    const labels = isSubject
+      ? literalLabels(shape)
+      : tag === undefined
+        ? undefined
+        : tagLabels(shape, tag);
+    if (labels === undefined || labels.length === 0) return;
+    if (labels.some((label) => covered.has(label) || !known.has(label))) return;
+    for (const label of labels) proved.add(label);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) consider(node);
+    ts.forEachChild(node, visit);
+  };
+  for (const statement of statements) visit(statement);
+  return proved;
 }
 
 /**
@@ -519,15 +595,20 @@ function placeOf(node: ts.Node): { file: string; start: number; end: number } {
   return { file: node.getSourceFile().fileName, start: node.getStart(), end: node.getEnd() };
 }
 
-type Settings = { maxHidden: number; projectTypesOnly: boolean; ignore: readonly string[] };
+type Settings = {
+  maxHidden: number;
+  projectTypesOnly: boolean;
+  ignore: readonly string[];
+  hiddenCases: boolean;
+};
 
 export const nonExhaustiveSwitch = defineRule({
   kind: "file",
   meta: {
     description:
-      "Every `switch` over a union handles every case: a `switch` without a `default` lists them all, and a `default` handles only the cases it allows, so a case added later is reported where it is not handled.",
+      "A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled.",
     summary:
-      "a `switch` over a union that misses a case, or whose `default` handles a case nobody allowed",
+      "a `switch` over a union that misses a case; with `conventions: true`, also a `default` that handles a case nobody allowed",
     defaultSeverity: "error",
     tier: "core",
     group: "cases",
@@ -563,6 +644,12 @@ export const nonExhaustiveSwitch = defineRule({
         },
         description: "A severity per kind of finding.",
       }),
+      hiddenCases: option.boolean({
+        default: false,
+        convention: true,
+        description:
+          "Also report a `default` that handles cases it does not allow (kinds `hidden` and `many-hidden`). A `default` of a union stated open (`OpenUnion<T>`) is always checked.",
+      }),
       projectTypesOnly: option.boolean({
         default: true,
         description:
@@ -583,6 +670,7 @@ export const nonExhaustiveSwitch = defineRule({
       maxHidden: ctx.options.maxHidden,
       projectTypesOnly: ctx.options.projectTypesOnly,
       ignore: ctx.options.ignore,
+      hiddenCases: ctx.options.hiddenCases,
     };
     const visit = (node: ts.Node): void => {
       if (ts.isSwitchStatement(node)) checkSwitch(node, settings, ctx);
@@ -1643,12 +1731,17 @@ function checkSwitch(node: ts.SwitchStatement, settings: Settings, ctx: FileCont
   }
   const subjectText = compactText(subject, ctx.sourceFile);
   const allowed = allowances(fallback.statements, subjectText, ctx);
-  const allowedLabels = new Set(allowed.flatMap((allowance) => allowance.labels));
+  const allowedLabels = new Set([
+    ...allowed.flatMap((allowance) => allowance.labels),
+    ...contextualProofs(fallback.statements, subject, literals, covered, ctx),
+  ]);
   const hidden = literals.filter(
     (literal) => !covered.has(literal.label) && !allowedLabels.has(literal.label),
   );
   // Every case is listed or allowed: the `default` handles only what it says, if anything.
   if (hidden.length === 0) return;
+  // A `default` that handles cases is a team's choice unless the union is stated open.
+  if (!settings.hiddenCases && stated.length === 0) return;
   // TypeScript leaves `undefined` in `o?.kind` after every case, even `case undefined`, unless `o`
   // itself is narrowed: no allowance compiles, so a finding would have no fix.
   if (

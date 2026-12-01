@@ -12,16 +12,23 @@ type Said = { setting: RuleSetting; named: boolean };
  * the one below: the preset's tier default, then the add-ons the
  * layer turns on, then `groups`, then `rules` (the last one that speaks wins). The config itself
  * always speaks: an add-on that is not listed is off. An override speaks only about what it names.
+ * A convention rule is on only by its id or with `conventions` (the config's): no preset or group
+ * alone turns it on. One marked `whenStated` is on like a core rule: it reports only what the
+ * project states.
  */
 function layerSetting(
   layer: Layer,
   base: boolean,
+  conventions: boolean,
   pluginName: string,
   key: string,
   meta: RuleInfo,
 ): Said | undefined {
   const explicit = layer.rules[`${pluginName}/${key}`];
   if (explicit !== undefined) return { setting: explicit, named: true };
+  if (meta.tier === "convention" && !conventions && meta.whenStated !== true) {
+    return base ? { setting: "off", named: false } : undefined;
+  }
   const grouped = layer.groups[`${pluginName}/${meta.group}`];
   if (grouped !== undefined) return { setting: grouped, named: true };
   if (meta.tier === "addon") {
@@ -29,6 +36,9 @@ function layerSetting(
       return base ? { setting: "off", named: false } : undefined;
     }
     return { setting: heuristicCap(meta.defaultSeverity, meta), named: false };
+  }
+  if (meta.tier === "convention") {
+    return base ? { setting: heuristicCap(meta.defaultSeverity, meta), named: false } : undefined;
   }
   if (layer.preset === undefined) return undefined;
   return { setting: heuristicCap(tierSeverity(layer.preset, meta), meta), named: false };
@@ -40,7 +50,7 @@ function heuristicCap(setting: RuleSetting, meta: RuleInfo): RuleSetting {
 }
 
 type Settings = Pick<Config, "preset" | "addons" | "rules" | "groups"> &
-  Partial<Pick<Config, "overrides" | "configDir">>;
+  Partial<Pick<Config, "overrides" | "configDir" | "conventions">>;
 
 /**
  * What the config says, then each of `applied` in order; the last layer that speaks wins. A
@@ -54,9 +64,13 @@ export function ruleSettingWith(
   key: string,
   meta: RuleInfo,
 ): RuleSetting {
-  let said = layerSetting(config, true, pluginName, key, meta) ?? { setting: "off", named: false };
+  const conventions = config.conventions === true;
+  let said = layerSetting(config, true, conventions, pluginName, key, meta) ?? {
+    setting: "off",
+    named: false,
+  };
   for (const override of applied) {
-    const next = layerSetting(override, false, pluginName, key, meta);
+    const next = layerSetting(override, false, conventions, pluginName, key, meta);
     if (next !== undefined && (next.named || !said.named)) said = next;
   }
   return said.setting;
@@ -117,6 +131,7 @@ export function addonsWith(
 function tierSeverity(preset: Config["preset"], meta: RuleInfo): RuleSetting {
   switch (meta.tier) {
     case "core":
+    case "convention":
     case "addon":
       return meta.defaultSeverity;
     case "coverage":

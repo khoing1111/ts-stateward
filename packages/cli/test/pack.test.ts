@@ -62,3 +62,28 @@ describe("pack.mjs", () => {
     expect(readdirSync(path.join(repo, ".scratch"))).toEqual([]);
   });
 });
+
+describe("the packages the release builds and publishes", () => {
+  it("are every package of the workspace that is not private", async () => {
+    const shared: unknown = await import(path.join(scripts, "tarballs.mjs"));
+    const listed =
+      typeof shared === "object" && shared !== null && "PACKAGES" in shared
+        ? shared.PACKAGES
+        : undefined;
+    const names = Array.isArray(listed)
+      ? listed.filter((name): name is string => typeof name === "string")
+      : [];
+    const packagesDir = path.join(scripts, "..", "packages");
+    const published = readdirSync(packagesDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .flatMap((entry) => {
+        const manifest: unknown = JSON.parse(
+          readFileSync(path.join(packagesDir, entry.name, "package.json"), "utf8"),
+        );
+        if (typeof manifest !== "object" || manifest === null || !("name" in manifest)) return [];
+        const isPrivate = "private" in manifest && manifest.private === true;
+        return typeof manifest.name === "string" && !isPrivate ? [manifest.name] : [];
+      });
+    expect(names.sort()).toEqual(published.sort());
+  });
+});

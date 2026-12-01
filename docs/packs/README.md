@@ -11,9 +11,12 @@ fit your `package.json`, or list them in `plugins` in `stateward.config.ts`.
 | [records](records.md) | Lookup tables and records keyed by a union have every key, once, under a type that names them. | `@stateward/plugin-records` | 4 |
 | [async](async.md) | An async failure is never lost: handlers catch their own, and state set before an await is set again when it fails. | `@stateward/plugin-async` | 2 |
 | [react-context](react-context.md) | Every context reader is under its Provider, defaults are real values, and Provider values keep their identity. | `@stateward/plugin-react-context` | 5 |
-| [errors](errors.md) | Errors are handled where they can happen: none ignored, none replaced in `finally`, no `Result` dropped. | `@stateward/plugin-errors` | 9 |
-| [ownership](ownership.md) | One owner per piece of shared state, per brand and per resource: others call the owner's functions, and what is started is released. | `@stateward/plugin-ownership` | 3 |
+| [errors](errors.md) | Errors are handled where they can happen: none ignored, none replaced in `finally`, no `Result` dropped. | `@stateward/plugin-errors` | 8 |
+| [ownership](ownership.md) | One owner per piece of shared state and per brand: others call the owner's functions. | `@stateward/plugin-ownership` | 2 |
 | [reducers](reducers.md) | A reducer reaches every state it declares and can leave every state it enters. | `@stateward/plugin-reducers` | 3 |
 | [react](react.md) | Values that effects and memoized components depend on keep their identity; effects do not copy state, loop, leak or race; state updates see the latest state; flags do not stand in for one state. | `@stateward/plugin-react` | 9 |
+| [nestjs](nestjs.md) | NestJS (experimental): what handlers receive and send, guards, provider scopes and config reads, checked against their types. | `@stateward/plugin-nestjs` | 14 |
+| [typeorm](typeorm.md) | TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data. | `@stateward/plugin-typeorm` | 11 |
+| [node](node.md) | Node and TypeScript backends (experimental): calls that are not given the `AbortSignal` in scope, and external data used as a type without validation. | `@stateward/plugin-node` | 2 |
 
 Every rule, with what it finds and its severity: [the rules index](../rules/README.md).

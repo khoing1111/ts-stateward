@@ -56,8 +56,12 @@ describe("react effects options", () => {
   });
 
   it("effect-missing-cleanup: what counts as started, and a severity per kind", () => {
-    expect(count("effects", "effect-missing-cleanup")).toBe(9);
-    expect(count("effects", "effect-missing-cleanup", { timeouts: false })).toBe(8);
+    // No method is read as a subscription by its name unless `subscribeMethods` lists it.
+    expect(count("effects", "effect-missing-cleanup")).toBe(6);
+    expect(
+      count("effects", "effect-missing-cleanup", { subscribeMethods: ["subscribe", "on"] }),
+    ).toBe(9);
+    expect(count("effects", "effect-missing-cleanup", { timeouts: false })).toBe(5);
     expect(
       count("effects", "effect-missing-cleanup", {
         observers: [],
@@ -71,7 +75,7 @@ describe("react effects options", () => {
     expect(mixed.filter((line) => line.startsWith("error"))).toEqual([
       "error: `resize` listener on `window` is an inline function: no cleanup can remove it",
     ]);
-    expect(mixed.filter((line) => line.startsWith("info"))).toHaveLength(8);
+    expect(mixed.filter((line) => line.startsWith("info"))).toHaveLength(5);
   });
 
   it("effect-response-race: `notRequests` (the add-on's guesses)", () => {
@@ -86,13 +90,20 @@ describe("react effects options", () => {
 
 describe("react state-updates options", () => {
   it("closure-reads-stale-state: `listenerMethods`", () => {
-    expect(count("state-updates", "closure-reads-stale-state")).toBe(5);
-    expect(count("state-updates", "closure-reads-stale-state", { listenerMethods: [] })).toBe(3);
+    // The platform's `addEventListener` always; a method such as `chat.on` only when listed.
+    expect(count("state-updates", "closure-reads-stale-state")).toBe(4);
+    expect(count("state-updates", "closure-reads-stale-state", { listenerMethods: ["on"] })).toBe(
+      5,
+    );
   });
 
   it("index-key-on-reordered-list: `textOnlyRows` and `ignore`", () => {
-    expect(count("state-updates", "index-key-on-reordered-list")).toBe(4);
-    expect(count("state-updates", "index-key-on-reordered-list", { textOnlyRows: true })).toBe(5);
-    expect(count("state-updates", "index-key-on-reordered-list", { ignore: ["todos"] })).toBe(1);
+    expect(count("state-updates", "convention/index-key-on-reordered-list")).toBe(4);
+    expect(
+      count("state-updates", "convention/index-key-on-reordered-list", { textOnlyRows: true }),
+    ).toBe(5);
+    expect(
+      count("state-updates", "convention/index-key-on-reordered-list", { ignore: ["todos"] }),
+    ).toBe(1);
   });
 });

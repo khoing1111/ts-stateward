@@ -1,8 +1,10 @@
 import ts from "@stateward/core/typescript";
-import { defineRule } from "@stateward/core";
-import type { FileContext, Fix } from "@stateward/core";
+import { codeOnOneLine, defineRule, matchesName, option, offByDefaultText } from "@stateward/core";
+import type { FileContext, Fix, OptionsOf, OffByDefault } from "@stateward/core";
 import { example, freeName, resultShapeOf, shorten, type ResultShape } from "./result-type.js";
-import { oneLine } from "./text.js";
+
+/** Off by default since 1.3: 0 of 5 of its findings checked on real projects were right. */
+const OFF_BY_DEFAULT: OffByDefault = { since: "1.3", right: 0, checked: 5 };
 
 const EXPLAIN = `# errors/result-unchecked
 
@@ -49,7 +51,7 @@ Some calls do not throw when they fail: they resolve to data or an error. An RTK
 
 ## When it says “not checked”
 
-An \`if\` that tests the result in a way stateward cannot read (\`if (result.error && isApiError(result.error))\`) is listed as a place not checked. Test it in one of the ways below, then narrow further inside.
+An \`if\` that tests the result in a way stateward cannot read (\`if (result.error && isApiError(result.error))\`) is listed as a place not checked. Test it in one of the ways below, then narrow further inside. A test reads the names the result's type gives its parts: \`error\`, a trigger's \`data\`, a Result's \`ok\` or \`success\`, and the \`isOk()\` and \`isErr()\` methods. Another name (\`isError\`, \`isSuccess\`, \`value\`, a function such as \`isFailure(result)\`) says nothing by itself: list it in \`failureNames\` or \`successNames\`, and the test is read.
 
 ## What it does not catch
 
@@ -59,26 +61,46 @@ It looks at a call whose value is data or an error: a promise with an \`unwrap()
 - it is awaited as a statement inside a \`try\` after another call (an optimistic \`setFolders(…)\`), with more lines after it: when it fails, those lines run and the \`catch\` (the rollback) does not;
 - a trigger is awaited as a statement outside a \`try\`, with more lines after it (\`await sendReply(x); setText("")\`);
 - it is stored, then its data is read before it is checked;
-- it is stored, and its error is read in an \`if\` that does not \`return\` or \`throw\` (\`"error" in result\`, \`result.error\`, \`!result.ok\`, or an \`error\` or \`isError\` taken out of it), with more lines after that \`if\`.
+- it is stored, and its error is read in an \`if\` that does not \`return\` or \`throw\` (\`"error" in result\`, \`result.error\`, \`!result.ok\`, or an \`error\` taken out of it), with more lines after that \`if\`.
 
 It is silent on:
 
 - a Result dropped as a statement: that is \`errors/result-ignored\`;
 - lines after the call that only set back a pending state set before it (\`setSaving(true)\` … \`setSaving(false)\`): they run either way on purpose;
 - a \`try\` with another \`await\` or a \`throw\` in it: the \`catch\` may be there for that;
+- an \`if\` whose failure branch ends in a call declared to return \`never\` (\`process.exit(1)\`): the lines after it do not run;
 - a result passed on, returned, stored elsewhere, or checked in a callback;
 - a promise that rejects on failure (react-query's \`mutateAsync\`, \`fetch\`): it has no \`unwrap()\` that resolves to data or an error.
 
 ## Getting the best from it
 
-Code that says what it means is left alone: \`void trigger(…)\`, \`.unwrap()\`, a check (\`"error" in result\`, \`if (result.error) return\`, \`isOk(result)\`, \`const { data, isError } = await dispatch(…); if (isError) throw …\`) before the success path, an \`if\` with an \`else\` for the success path, and a component that reads the trigger's own \`isError\` or \`error\` from its hook (\`const [save, { isError }] = useSaveMutation()\`).
+Code that says what it means is left alone: \`void trigger(…)\`, \`.unwrap()\`, a check (\`"error" in result\`, \`if (result.error) return\`, \`result.isErr()\`, \`const { data, error } = await dispatch(…); if (error) throw …\`) before the success path, an \`if\` with an \`else\` for the success path, and a component that reads the trigger's own \`error\` from its hook (\`const [save, { error }] = useSaveMutation()\`), or a name \`failureNames\` lists (\`isError\`).
 
 ## Turn it on or off
 
+${offByDefaultText(OFF_BY_DEFAULT)}
+
 \`\`\`ts
-rules: { "errors/result-unchecked": "off" } // or "error"
+addons: ["errors/result-unchecked"]
+rules: { "errors/result-unchecked": "error" } // on, as an error
+rules: { "errors/result-unchecked": ["warning", { failureNames: ["isError"], successNames: ["isSuccess"] }] } // RTK Query's state flags
 \`\`\`
 `;
+
+const OPTIONS = {
+  failureNames: option.strings({
+    default: [],
+    description:
+      "Names (or globs like isErr*) that are true when the call failed, besides the result's own `error`: a property of the result (`isError`), or a function called with it (`isFailure(result)`). Its type does not say what such a name means.",
+  }),
+  successNames: option.strings({
+    default: [],
+    description:
+      "Names (or globs) that are true when the call worked, besides the result's own `data`, `ok` and `success`: a property of the result (`isSuccess`, `value`), or a function called with it (`isOk(result)`).",
+  }),
+};
+
+type Ctx = FileContext<OptionsOf<typeof OPTIONS>>;
 
 /** The longest call an example line shows before its arguments become `…`. */
 const CALL_MAX = 60;
@@ -88,8 +110,11 @@ const CONDITION_MAX = 50;
 /** What the value is: an RTK-like trigger (`unwrap()`, data or error), or a Result of a known shape. */
 type Kind = "trigger" | Exclude<ResultShape, "named">;
 
-/** A property destructured from the result, by what reading it says. */
-type AliasKind = "error" | "data" | "ok";
+/**
+ * A property destructured from the result, by what reading it says: `unknown` for a name neither
+ * the result's shape nor the options say anything of.
+ */
+type AliasKind = "error" | "data" | "ok" | "unknown";
 
 /** How the result is reached after it is stored: its name, or the names destructured from it. */
 type Tracked = {
@@ -101,26 +126,32 @@ type Tracked = {
   readonly pattern?: string;
   readonly callee: string;
   readonly kind: Kind;
+  /** The `failureNames` and `successNames` options. */
+  readonly names: Names;
 };
+
+type Names = { readonly failure: readonly string[]; readonly success: readonly string[] };
 
 /** Whether a test is true when the call failed, when it worked, cannot be read, or does not look at the result. */
 type Polarity = "failure" | "success" | "undecided" | "none";
 
-// `isError` and `isSuccess`: an RTK Query state (`await dispatch(api.endpoints.x.initiate(…))`)
-// carries them next to `data` and `error`, and testing one is as much a check as testing `error`.
+// The names the result's shape gives its parts (`error`, a trigger's `data`, a Result's `ok` or
+// `success`): what testing one says is in the type. Any other name is read through the options.
 const ALIAS_KINDS: ReadonlyMap<string, AliasKind> = new Map<string, AliasKind>([
   ["error", "error"],
-  ["isError", "error"],
   ["data", "data"],
-  ["value", "data"],
   ["ok", "ok"],
   ["success", "ok"],
-  ["isSuccess", "ok"],
 ]);
-const DATA_PROPERTIES = new Set(["data", "value"]);
-const SUCCESS_PROPERTIES = new Set(["data", "value", "ok", "success"]);
-const FAILURE_GUARD = /^is(?:Err|Error|Failure|Failed)$/;
-const SUCCESS_GUARD = /^is(?:Ok|Success|Succeeded)$/;
+const DATA_PROPERTIES = new Set(["data"]);
+const SUCCESS_PROPERTIES = new Set(["data", "ok", "success"]);
+
+/** What a name the options list says: `failure`, `success`, or nothing. */
+function namedPolarity(name: string, names: Names): "failure" | "success" | undefined {
+  if (matchesName(name, names.failure)) return "failure";
+  if (matchesName(name, names.success)) return "success";
+  return undefined;
+}
 
 function strip(expression: ts.Expression): ts.Expression {
   return ts.isParenthesizedExpression(expression) ? strip(expression.expression) : expression;
@@ -133,18 +164,18 @@ function flip(polarity: Polarity): Polarity {
 }
 
 /** The kind of data-or-error value a call gives, or undefined when it is something else. */
-function kindOf(call: ts.CallExpression, awaited: boolean, ctx: FileContext): Kind | undefined {
+function kindOf(call: ts.CallExpression, awaited: boolean, ctx: Ctx): Kind | undefined {
   const shape = resultShapeOf(call, ctx.types, []);
   if (shape !== undefined) return shape === "named" ? undefined : shape;
   return awaited && ctx.types.settlesWithError(call) ? "trigger" : undefined;
 }
 
-function calleeText(call: ts.CallExpression, ctx: FileContext): string {
+function calleeText(call: ts.CallExpression, ctx: Ctx): string {
   return call.expression.getText(ctx.sourceFile).replace(/\s+/g, "");
 }
 
 /** The call as an example line shows it: whole, or its callee and `(…)` when long. */
-function callText(call: ts.CallExpression, ctx: FileContext): string {
+function callText(call: ts.CallExpression, ctx: Ctx): string {
   const whole = shorten(call.getText(ctx.sourceFile), Number.MAX_SAFE_INTEGER);
   return whole.length > CALL_MAX
     ? `${shorten(call.expression.getText(ctx.sourceFile), CALL_MAX)}(…)`
@@ -164,7 +195,7 @@ function returnsValue(body: ts.Node): boolean {
  * skip the `catch` and its rollback); in a function that returns nothing it returns; otherwise
  * what to return depends on the function, which the example leaves to its writer.
  */
-function exitOf(node: ts.Node, ctx: FileContext): Exit {
+function exitOf(node: ts.Node, ctx: Ctx): Exit {
   for (let child = node; !ts.isSourceFile(child); child = child.parent) {
     if (isFunctionLike(child)) break;
     const parent = child.parent;
@@ -363,12 +394,14 @@ function polarity(expression: ts.Expression, tracked: Tracked): Polarity {
   if (ts.isIdentifier(code)) {
     const alias = tracked.aliases.get(code.text);
     if (alias === "error") return "failure";
+    if (alias === "unknown") return "undecided";
     if (alias !== undefined) return "success";
     return code.text === tracked.whole ? "undecided" : "none";
   }
   if (ts.isPropertyAccessExpression(code) && isWhole(code.expression, tracked)) {
     if (code.name.text === "error") return "failure";
-    return SUCCESS_PROPERTIES.has(code.name.text) ? "success" : "undecided";
+    if (SUCCESS_PROPERTIES.has(code.name.text)) return "success";
+    return namedPolarity(code.name.text, tracked.names) ?? "undecided";
   }
   if (ts.isCallExpression(code)) {
     const callee = strip(code.expression);
@@ -383,8 +416,8 @@ function polarity(expression: ts.Expression, tracked: Tracked): Polarity {
       argument !== undefined &&
       isWhole(argument, tracked)
     ) {
-      if (FAILURE_GUARD.test(callee.text)) return "failure";
-      if (SUCCESS_GUARD.test(callee.text)) return "success";
+      const named = namedPolarity(callee.text, tracked.names);
+      if (named !== undefined) return named;
     }
   }
   if (ts.isBinaryExpression(code)) {
@@ -395,15 +428,19 @@ function polarity(expression: ts.Expression, tracked: Tracked): Polarity {
       isWhole(code.right, tracked)
     ) {
       if (code.left.text === "error") return "failure";
-      return DATA_PROPERTIES.has(code.left.text) ? "success" : "undecided";
+      if (DATA_PROPERTIES.has(code.left.text)) return "success";
+      return namedPolarity(code.left.text, tracked.names) ?? "undecided";
     }
     if (EQUAL.has(operator) || NOT_EQUAL.has(operator)) return comparedPolarity(code, tracked);
   }
   return mentions(code, tracked) ? "undecided" : "none";
 }
 
-/** Whether a statement always leaves the block it is in: `return`, `throw`, `break`, `continue`. */
-function exits(statement: ts.Statement): boolean {
+/**
+ * Whether a statement always leaves the block it is in: `return`, `throw`, `break`, `continue`,
+ * or a call whose declared return type is `never` (`process.exit(1)`), read from its type.
+ */
+function exits(statement: ts.Statement, ctx: Ctx): boolean {
   if (
     ts.isReturnStatement(statement) ||
     ts.isThrowStatement(statement) ||
@@ -412,15 +449,23 @@ function exits(statement: ts.Statement): boolean {
   ) {
     return true;
   }
-  if (ts.isBlock(statement)) return statement.statements.some(exits);
+  if (ts.isExpressionStatement(statement)) return callsNever(statement.expression, ctx);
+  if (ts.isBlock(statement)) return statement.statements.some((one) => exits(one, ctx));
   if (ts.isIfStatement(statement)) {
     return (
-      exits(statement.thenStatement) &&
+      exits(statement.thenStatement, ctx) &&
       statement.elseStatement !== undefined &&
-      exits(statement.elseStatement)
+      exits(statement.elseStatement, ctx)
     );
   }
   return false;
+}
+
+/** A call, awaited or not, whose type is `never`: it does not return to the next line. */
+function callsNever(expression: ts.Expression, ctx: Ctx): boolean {
+  let inner = strip(expression);
+  while (ts.isAwaitExpression(inner)) inner = strip(inner.expression);
+  return ts.isCallExpression(inner) && ctx.types.builtinTypeOf(inner, "as-is") === "never";
 }
 
 function isFunctionLike(node: ts.Node): boolean {
@@ -434,14 +479,18 @@ function inBody(node: ts.Node, test: (node: ts.Node) => boolean): boolean {
 }
 
 /**
- * Whether the component reads the trigger's own failure from its hook: `const [save, { isError }]
- * = useSaveMutation()`, or `const [save, saving] = …` and `saving.error` read. Failure is then
- * handled through the hook's result (stated intent), so code after the call may run either way.
+ * What the component reads of the trigger's own state from its hook: `const [save, { error }] =
+ * useSaveMutation()`, or `const [save, saving] = …` and `saving.error` read. `reads`: it reads the
+ * failure (the result's `error`, or a name `failureNames` lists), so failure is handled through the
+ * hook's result (stated intent) and code after the call may run either way. `unread`: it reads the
+ * state only by names nothing states (`isError`). `none`: it does not read it.
  */
-function hookStateRead(call: ts.CallExpression, ctx: FileContext): boolean {
+function hookState(call: ts.CallExpression, ctx: Ctx): "reads" | "unread" | "none" {
   const callee = strip(call.expression);
-  if (!ts.isIdentifier(callee)) return false;
-  const reads = new Set(["isError", "error"]);
+  if (!ts.isIdentifier(callee)) return "none";
+  // The result's own `error`, and the names the `failureNames` option gives.
+  const reads = (name: string): boolean =>
+    name === "error" || matchesName(name, ctx.options.failureNames);
   const hook = findNode(ctx.sourceFile, (node) => {
     if (!ts.isVariableDeclaration(node) || !ts.isArrayBindingPattern(node.name)) return false;
     const [trigger] = node.name.elements;
@@ -452,27 +501,49 @@ function hookStateRead(call: ts.CallExpression, ctx: FileContext): boolean {
       trigger.name.text === callee.text
     );
   });
-  if (hook === undefined || !ts.isVariableDeclaration(hook)) return false;
-  if (!ts.isArrayBindingPattern(hook.name)) return false;
+  if (hook === undefined || !ts.isVariableDeclaration(hook)) return "none";
+  if (!ts.isArrayBindingPattern(hook.name)) return "none";
   const second = hook.name.elements[1];
-  if (second === undefined || !ts.isBindingElement(second)) return false;
+  if (second === undefined || !ts.isBindingElement(second)) return "none";
   const found = second.name;
+  const names: string[] = [];
   if (ts.isObjectBindingPattern(found)) {
-    return found.elements.some((element) => {
+    for (const element of found.elements) {
       const key = element.propertyName ?? element.name;
-      return ts.isIdentifier(key) && reads.has(key.text);
+      if (ts.isIdentifier(key)) names.push(key.text);
+    }
+  } else if (ts.isIdentifier(found)) {
+    const name = found.text;
+    someNode(ctx.sourceFile, (node) => {
+      if (
+        ts.isPropertyAccessExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === name
+      ) {
+        names.push(node.name.text);
+      }
+      return false;
     });
   }
-  if (!ts.isIdentifier(found)) return false;
-  const name = found.text;
-  return someNode(
-    ctx.sourceFile,
-    (node) =>
-      ts.isPropertyAccessExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === name &&
-      reads.has(node.name.text),
-  );
+  if (names.some(reads)) return "reads";
+  return names.length > 0 ? "unread" : "none";
+}
+
+/**
+ * Whether the component handles the trigger's failure through its hook, so nothing is reported:
+ * it reads it, or it reads the hook's state by names nothing states, and the call is "not
+ * checked" at `node`.
+ */
+function handledByHook(call: ts.CallExpression, node: ts.Node, ctx: Ctx): boolean {
+  const state = hookState(call, ctx);
+  if (state === "unread") {
+    ctx.unknown({
+      node,
+      message: `not checked: whether the component shows the failure of \`${calleeText(call, ctx)}(…)\` from its hook: no name it reads says so`,
+      hint: "list the name that is true when the call failed (`isError`) in the rule's `failureNames` option",
+    });
+  }
+  return state !== "none";
 }
 
 /** `await call(…);` as a statement: the call, or undefined. */
@@ -509,7 +580,7 @@ function callsSomething(node: ts.Node): boolean {
  * optimistic `setFolders(…)`), the `catch` may be for that call, but the lines after the trigger
  * still run when it failed, and the `catch` (a rollback) does not.
  */
-function checkTry(statement: ts.TryStatement, ctx: FileContext): void {
+function checkTry(statement: ts.TryStatement, ctx: Ctx): void {
   if (statement.catchClause === undefined) return;
   const statements = statement.tryBlock.statements;
   const found: (readonly [ts.Statement, ts.CallExpression])[] = [];
@@ -528,7 +599,7 @@ function checkTry(statement: ts.TryStatement, ctx: FileContext): void {
       const index = statements.indexOf(inner);
       const after = statements.slice(index + 1);
       if (after.every((next) => undoesPending(next, statements.slice(0, index)))) continue;
-      if (hookStateRead(call, ctx)) continue;
+      if (handledByHook(call, inner, ctx)) continue;
       ctx.report({
         node: inner,
         message: `code after the call runs even when \`${calleeText(call, ctx)}(…)\` failed, and the \`catch\` does not`,
@@ -554,7 +625,7 @@ function triggerHint(
   statement: ts.Statement,
   call: ts.CallExpression,
   where: "catch" | "outside",
-  ctx: FileContext,
+  ctx: Ctx,
 ): string {
   const fn = ts.findAncestor(statement.parent, ts.isFunctionLike);
   const name = freeName(fn ?? ctx.sourceFile, ctx.sourceFile, ["result", "outcome", "response"]);
@@ -580,7 +651,7 @@ function triggerHint(
   ].join("\n");
 }
 
-function unwrapFix(call: ts.CallExpression, title: string, ctx: FileContext): Fix {
+function unwrapFix(call: ts.CallExpression, title: string, ctx: Ctx): Fix {
   const at = call.getEnd();
   return {
     title,
@@ -637,7 +708,7 @@ function inTry(node: ts.Node): boolean {
  * `await sendReply(x);` dropped outside a `try`, with lines after it: they run even when it
  * failed (the reply the user typed is cleared). Inside a `try` it is `checkTry`'s.
  */
-function checkDropped(statement: ts.ExpressionStatement, ctx: FileContext): void {
+function checkDropped(statement: ts.ExpressionStatement, ctx: Ctx): void {
   const call = droppedAwait(statement);
   if (call === undefined) return;
   const parent = statement.parent;
@@ -649,7 +720,7 @@ function checkDropped(statement: ts.ExpressionStatement, ctx: FileContext): void
   const after = siblings.slice(index + 1);
   // The type questions after the syntax that rules most statements out.
   if (after.every((next) => undoesPending(next, before))) return;
-  if (kindOf(call, true, ctx) !== "trigger" || hookStateRead(call, ctx)) return;
+  if (kindOf(call, true, ctx) !== "trigger" || handledByHook(call, statement, ctx)) return;
   ctx.report({
     node: statement,
     message: `code after the call runs even when \`${calleeText(call, ctx)}(…)\` failed`,
@@ -663,24 +734,30 @@ function trackedOf(
   declaration: ts.VariableDeclaration,
   call: ts.CallExpression,
   kind: Kind,
-  ctx: FileContext,
+  ctx: Ctx,
 ): Tracked | undefined {
   const callee = calleeText(call, ctx);
+  const names: Names = { failure: ctx.options.failureNames, success: ctx.options.successNames };
   if (ts.isIdentifier(declaration.name)) {
-    return { whole: declaration.name.text, aliases: new Map(), callee, kind };
+    return { whole: declaration.name.text, aliases: new Map(), callee, kind, names };
   }
   if (!ts.isObjectBindingPattern(declaration.name)) return undefined;
   const aliases = new Map<string, AliasKind>();
   let errorName: string | undefined;
+  let known = false;
   for (const element of declaration.name.elements) {
     if (element.dotDotDotToken !== undefined || !ts.isIdentifier(element.name)) return undefined;
     const key = element.propertyName ?? element.name;
     if (!ts.isIdentifier(key)) return undefined;
-    const alias = ALIAS_KINDS.get(key.text);
-    if (alias !== undefined) aliases.set(element.name.text, alias);
+    const named = namedPolarity(key.text, names);
+    const alias =
+      ALIAS_KINDS.get(key.text) ??
+      (named === "failure" ? "error" : named === "success" ? "ok" : "unknown");
+    if (alias !== "unknown") known = true;
+    aliases.set(element.name.text, alias);
     if (key.text === "error") errorName = element.name.text;
   }
-  return aliases.size === 0
+  return !known
     ? undefined
     : {
         whole: undefined,
@@ -689,6 +766,7 @@ function trackedOf(
         pattern: declaration.name.getText(),
         callee,
         kind,
+        names,
       };
 }
 
@@ -753,7 +831,7 @@ type StoredOutcome =
  * Case (b), read from syntax alone: the statements after a stored result, until it is checked,
  * passed on or read. `tracked.kind` matters only to `readsData` (a trigger's data).
  */
-function storedOutcome(rest: readonly ts.Statement[], tracked: Tracked): StoredOutcome {
+function storedOutcome(rest: readonly ts.Statement[], tracked: Tracked, ctx: Ctx): StoredOutcome {
   for (const [index, next] of rest.entries()) {
     if (ts.isIfStatement(next)) {
       const test = polarity(next.expression, tracked);
@@ -761,7 +839,8 @@ function storedOutcome(rest: readonly ts.Statement[], tracked: Tracked): StoredO
       if (test !== "none") {
         const failed = test === "failure" ? next.thenStatement : next.elseStatement;
         const worked = test === "failure" ? next.elseStatement : next.thenStatement;
-        if (failed === undefined || worked !== undefined || exits(failed)) return { kind: "none" };
+        if (failed === undefined || worked !== undefined || exits(failed, ctx))
+          return { kind: "none" };
         const later = rest.slice(index + 1);
         return {
           kind: "goes-on",
@@ -772,7 +851,7 @@ function storedOutcome(rest: readonly ts.Statement[], tracked: Tracked): StoredO
     }
     if (index === 0 && returnsResult(next, tracked)) return { kind: "none" };
     if (readsData(next, tracked)) return { kind: "reads-data" };
-    if (mentions(next, tracked) || exits(next)) return { kind: "none" };
+    if (mentions(next, tracked) || exits(next, ctx)) return { kind: "none" };
   }
   return { kind: "none" };
 }
@@ -793,7 +872,7 @@ function narrowsWhole(test: ts.Expression, tracked: Tracked): boolean {
 }
 
 /** The two readings of an `if` that reads the failure and goes on: end the branch, or say the lines run either way. */
-function goesOnHint(test: ts.Expression, tracked: Tracked, ctx: FileContext): string {
+function goesOnHint(test: ts.Expression, tracked: Tracked, ctx: Ctx): string {
   const exit = exitOf(test, ctx);
   const condition = shorten(test.getText(ctx.sourceFile), CONDITION_MAX);
   const error =
@@ -830,9 +909,9 @@ function followStored(
   rest: readonly ts.Statement[],
   tracked: Tracked,
   call: ts.CallExpression,
-  ctx: FileContext,
+  ctx: Ctx,
 ): void {
-  const outcome = storedOutcome(rest, tracked);
+  const outcome = storedOutcome(rest, tracked, ctx);
   switch (outcome.kind) {
     case "none":
       return;
@@ -840,11 +919,18 @@ function followStored(
       ctx.unknown({
         node: outcome.test,
         message: `not checked: whether the \`if\` tests that \`${tracked.callee}(…)\` failed: it does not test the result itself`,
-        hint: `test the result itself, as in \`${checkLine(tracked, exitOf(outcome.test, ctx))}\`, so the check can be followed`,
+        hint: [
+          "one of",
+          `- test the result itself, as in \`${checkLine(tracked, exitOf(outcome.test, ctx))}\`, so the check can be followed`,
+          "- or, if a name the `if` tests says the call failed or worked (`isError`, `isFailure(result)`), list it in the rule's `failureNames` or `successNames` option",
+        ].join("\n"),
       });
       return;
     case "goes-on": {
-      if (outcome.after.every((one) => undoesPending(one, before)) || hookStateRead(call, ctx)) {
+      if (
+        outcome.after.every((one) => undoesPending(one, before)) ||
+        handledByHook(call, outcome.test, ctx)
+      ) {
         return;
       }
       ctx.report({
@@ -855,7 +941,7 @@ function followStored(
       return;
     }
     case "reads-data": {
-      if (hookStateRead(call, ctx)) return;
+      if (handledByHook(call, statement, ctx)) return;
       const data =
         tracked.whole === undefined
           ? ([...tracked.aliases].find(([, kind]) => kind === "data")?.[0] ?? "data")
@@ -881,7 +967,7 @@ function followStored(
         ctx.sourceFile,
         ["result", "outcome", "response"],
       );
-      const pattern = tracked.pattern === undefined ? "{ data }" : oneLine(tracked.pattern);
+      const pattern = tracked.pattern === undefined ? "{ data }" : codeOnOneLine(tracked.pattern);
       ctx.report({
         node: statement,
         message: goesOnHeadline(tracked, "statement"),
@@ -903,7 +989,7 @@ function followStored(
   }
 }
 
-function checkDeclaration(statement: ts.VariableStatement, ctx: FileContext): void {
+function checkDeclaration(statement: ts.VariableStatement, ctx: Ctx): void {
   const parent = statement.parent;
   if (!ts.isBlock(parent) && !ts.isSourceFile(parent) && !ts.isCaseClause(parent)) return;
   const [declaration] = statement.declarationList.declarations;
@@ -920,7 +1006,7 @@ function checkDeclaration(statement: ts.VariableStatement, ctx: FileContext): vo
   // before any test, and then nothing is said whatever they give. The kind matters only to a
   // trigger's data, which only an awaited call can be; a trigger read finds the most.
   const probe = trackedOf(declaration, call, awaited ? "trigger" : "ok", ctx);
-  if (probe === undefined || storedOutcome(rest, probe).kind === "none") return;
+  if (probe === undefined || storedOutcome(rest, probe, ctx).kind === "none") return;
   const kind = kindOf(call, awaited, ctx);
   if (kind === undefined) return;
   const tracked = trackedOf(declaration, call, kind, ctx);
@@ -936,9 +1022,12 @@ export const resultUnchecked = defineRule({
     summary:
       "a call that fails in its value (an RTK Query trigger, a Result) used as if it had worked",
     defaultSeverity: "warning",
-    tier: "core",
+    tier: "addon",
+    addon: "result-unchecked",
+    offByDefault: OFF_BY_DEFAULT,
     group: "callers",
     heuristic: true,
+    options: OPTIONS,
     explain: EXPLAIN,
   },
   check(ctx) {

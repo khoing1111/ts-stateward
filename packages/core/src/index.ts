@@ -17,47 +17,86 @@ export { createPropagationMemo, propagate } from "./graph.js";
 export type { Propagation, PropagationMemo } from "./graph.js";
 export { highestUncovered, shortestPath } from "./tree.js";
 export type { TreeEdge, Uncovered, WalkDown } from "./tree.js";
-// The release trait: where a call's result is stated to need releasing (type, marker, facts).
+// The release trait: where a call's result is stated to need releasing (type, facts).
 export {
   describeRelease,
   describeTraitSource,
   releaseCandidates,
   releaseTraitOf,
 } from "./release.js";
+// How a class is named across packs: the project's symbol id, `builtin:<Name>` for the platform,
+// `package:<name>#<Class>` for a package, and the package a declaration belongs to.
+export { classIdOf, declaredPackageOf, isPlatformDeclaration, packageNameOf } from "./class-id.js";
 // Facts about packages: the config's and the shipped lines, and the promises they say never reject.
-export { neverRejectsFactOf } from "./package-facts.js";
+export {
+  callFactOf,
+  declarationFactOf,
+  externalFactOf,
+  factKeyOf,
+  factLineOf,
+  factLineText,
+  factKeyText,
+  factNeedOf,
+  factSideOf,
+  neededSides,
+  pathOf,
+  neverRejectsFactOf,
+  reportWithheld,
+  withheldFactOf,
+  WILDCARD,
+} from "./package-facts.js";
+// What a rule could not read, as a typed result that becomes a "not checked" finding: the
+// bounded follow and the package version reader return it instead of a pass or a guess.
+export {
+  followBounded,
+  packageVersionOf,
+  unread,
+  unreadFinding,
+  versionMajor,
+  versionSatisfies,
+} from "./unread.js";
+export type { FollowStep, Followed, PackageVersionRead, Unread } from "./unread.js";
 // The platform calls that do not throw: the closed list the proofs share.
+export { codeOnOneLine } from "./code-text.js";
+export { offByDefaultText } from "./off-by-default.js";
 export { isSafePlatformCall, iteratesPlainly } from "./safe-calls.js";
 export type { FactContext, PackageFact } from "./package-facts.js";
-export type { ReleaseCandidate, ReleaseOptions, ReleaseTrait, ReleaseWay } from "./release.js";
-// What a pack learns about a library's code, cached outside the project.
-export { packageCodeId } from "./implementation.js";
-export { readPackageCache, writePackageCache } from "./package-cache.js";
-export type { PackageCacheKey } from "./package-cache.js";
-export { findPackageRoot, reparsedWithJsDoc } from "./backend/package-source.js";
-export { openPackageSource } from "./backend/typescript6.js";
-export type { PackageSource } from "./backend/typescript6.js";
+export type { ReleaseCandidate, ReleaseTrait, ReleaseWay } from "./release.js";
 export type {
+  Analyses,
+  AnalysisContext,
   BooleanOption,
   CheckNotes,
   CheckResult,
   Config,
   ConfigOverride,
   CoveredNoun,
+  DecoratorMetadata,
   CoveredPlace,
   EditorAction,
   EditorContributions,
   EditorHint,
   ExtendedConfig,
   FileContext,
+  FactKey,
+  FactModule,
+  FactNeed,
+  FactSide,
   FactSource,
+  FactTarget,
   FileRule,
   Finding,
+  UnnamedFact,
+  UnstatedPlace,
   FunctionFacts,
   LibraryTypes,
   LibraryUse,
   MissingTypes,
   PackageFactsConfig,
+  PackageFactsInput,
+  PackageFactsTable,
+  VerifiedFacts,
+  WithheldFacts,
   Fix,
   FixForm,
   FixReview,
@@ -75,6 +114,8 @@ export type {
   LedgerMark,
   LedgerRef,
   Literal,
+  BuiltinType,
+  OffByDefault,
   NarrowedMembers,
   SignalParameter,
   StatedDeclaration,
@@ -98,8 +139,14 @@ export type {
   NarrowingTest,
   OverrideOf,
   Location,
+  MetadataType,
+  GenericBase,
+  InstanceClasses,
+  TypeArgument,
+  PropertyTypeText,
   ParseResult,
   Plugin,
+  PluginAnalysis,
   PluginOf,
   PluginsOf,
   Preset,
@@ -108,8 +155,12 @@ export type {
   RelatedLocation,
   ReadOutcome,
   ReferenceForm,
+  ReportInput,
+  ReportOutput,
+  ReportPlace,
   ReportProblem,
   LazyRule,
+  PluginReport,
   PluginRule,
   Rule,
   RuleConfig,
@@ -129,6 +180,8 @@ export type {
   TextEdit,
   TokenType,
   TypeQueries,
+  TypeShape,
+  TypeShapeProperty,
   UnknownsSetting,
   UserConfig,
 } from "./types.js";

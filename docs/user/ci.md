@@ -84,7 +84,9 @@ the job:
 | 1    | At least one error, or more warnings than `--max-warnings`.                                               |
 | 2    | stateward could not run (bad command line, broken config, out of memory), or a rule failed. |
 
-`--format json` gives the findings for a script.
+`--format json` gives the findings for a script, with `hidden`, `stats` and `unstated` (the places
+judged without package calls whose errors no `facts` line states), which is always there, `0`
+included.
 
 ## Fail on warnings
 
@@ -115,15 +117,21 @@ Windows), or `.stateward-cache` in the project when there is none. `check --verb
 The generated workflow saves `node_modules/.cache/stateward` under a key made from your lockfile,
 config and stateward version.
 
-What libraries throw is cached once per package version, for all your projects, in
-`~/.cache/stateward/packages` (or `STATEWARD_PACKAGE_CACHE_DIR`). Each cache keeps under 200 MB
-(`STATEWARD_CACHE_MAX_MB`, `STATEWARD_PACKAGE_CACHE_MAX_MB`), dropping what was used longest ago.
+When it saves, the results cache keeps only the results that one of the last three runs used.
+Configs that differ (other packs, rules or options) use different results, so a config that has
+not run in the last three runs on the project starts without cached results. To keep several
+configs cached, give each its own `STATEWARD_CACHE_DIR`.
+
+The results cache keeps under 200 MB (`STATEWARD_CACHE_MAX_MB`), dropping what was used longest
+ago. A package is known by its types, the packs' model and your `facts`; its code is not read, so
+nothing is cached about packages outside the project. A folder `~/.cache/stateward/packages` left
+by an earlier version can be deleted.
 
 ```bash
 npx stateward cache stats
 ```
 
-`stateward cache clean` empties both. `check --no-cache` ignores the results cache for one run.
+`stateward cache clean` empties it. `check --no-cache` ignores the results cache for one run.
 
 ## Big projects
 
@@ -144,18 +152,27 @@ Or set `maxMemory: 6144` in the config. Keep it below the machine's memory. `--m
 ```text
 Timing (the check took 24,213 ms; peak memory 1840.5 MB):
   building programs        2,950 ms   12.2%  parsing and binding
-  rules                   19,830 ms   81.9%
-    in type questions     12,410 ms   51.3%  the type checking the rules ask for
+  type checking           11,240 ms   46.4%  the first answer to each type question, shared by every rule
+  rules                    8,590 ms   35.5%  their own work
+    in type questions      1,170 ms    4.8%  asked again, answered from what was checked
   ...
        time  share       type  allocated  rule
-   6,104 ms  25.2%   4,870 ms   410.2 MB  errors/catch-misses-error (summarize 5,820 ms, check 284 ms); 513 files
+   1,104 ms   4.6%     310 ms   410.2 MB  errors/catch-misses-error (summarize 820 ms, check 284 ms); 513 files
 ```
 
-- **type** is the rule's time in type questions. The first rule to need a file's types pays for
-  them and the others reuse them, so turning that rule off saves less than its line says.
+- **type checking** is the work TypeScript does the first time a rule asks about a node or a
+  symbol. Every rule after it reuses that work, so it is shown once, not in the line of the rule
+  that happened to ask first.
+- Each rule's **time** is its own work: its code, and the type questions it asks that were asked
+  before (**type**). The **type** column is the measured time of those repeated questions, not an
+  estimate of what TypeScript reuses. Turning a rule off saves its line, and part of the type
+  checking only when no other rule asks the same questions.
 - **allocated** is memory allocated while the rule ran, mostly freed again. **peak memory** is the
   most the process held.
 
-A large share in building programs means many files; check `include` and `exclude`. A rule slow
-without much type time is slow in its own code; please
+The first run after copying or cloning a project can be much slower in building programs: the
+operating system reads its files from disk for the first time. Compare timings on a second run.
+
+A large share in building programs means many files; check `include` and `exclude`. A rule with a
+large time and a small **type** is slow in its own code; please
 [report it](https://github.com/khoing1111/ts-stateward/issues) with this output.

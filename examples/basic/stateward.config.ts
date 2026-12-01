@@ -10,5 +10,7 @@ import { team } from "./stateward-rules/team.js";
 export default defineConfig({
   plugins: [reactContext(), unions(), records(), team],
   preset: "strict",
+  // Also the team conventions: here, a `switch` whose `default` takes cases no `case` names.
+  conventions: true,
   rules: { "team/max-union-members": ["warning", { max: 12 }] },
 });

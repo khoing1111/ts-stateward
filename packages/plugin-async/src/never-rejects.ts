@@ -1,7 +1,12 @@
 import ts from "@stateward/core/typescript";
-import { isSafePlatformCall, type FileContext, type LedgerRef } from "@stateward/core";
+import {
+  codeOnOneLine,
+  isSafePlatformCall,
+  type FileContext,
+  type LedgerRef,
+} from "@stateward/core";
 import { functionOfDeclaration, scanRunning, stripParentheses } from "./syntax.js";
-import { fitted, oneLine, shorten } from "./text.js";
+import { fitted, shorten } from "./text.js";
 import { cannotRun, isJsonParse, NEVER_REJECTS, type Rejections } from "./rejects.js";
 
 /**
@@ -240,11 +245,11 @@ function codeText(node: ts.Node): string {
   if (ts.isThrowStatement(node)) return "throw";
   const inner = ts.isExpression(node) ? stripParentheses(node) : node;
   if (ts.isCallExpression(inner)) {
-    return `${shorten(oneLine(inner.expression.getText()), CODE_MAX)}(…)`;
+    return `${shorten(codeOnOneLine(inner.expression.getText()), CODE_MAX)}(…)`;
   }
   if (ts.isNewExpression(inner))
-    return `new ${shorten(oneLine(inner.expression.getText()), CODE_MAX)}(…)`;
-  return shorten(oneLine(inner.getText()), CODE_MAX);
+    return `new ${shorten(codeOnOneLine(inner.expression.getText()), CODE_MAX)}(…)`;
+  return shorten(codeOnOneLine(inner.getText()), CODE_MAX);
 }
 
 /** "throws", "`JSON.parse(…)` can throw", "`post(…)` can reject". */
@@ -435,7 +440,7 @@ export function checkNeverRejects(ctx: FileContext, may: Rejections, certain: Re
     node: ts.Node,
     value: ts.Node,
   ): { kind: "decided" } | { kind: "unchecked"; reason: string } {
-    const shown = shorten(oneLine(value.getText(sourceFile)), CODE_MAX);
+    const shown = shorten(codeOnOneLine(value.getText(sourceFile)), CODE_MAX);
     const fn = functionGiven(value);
     if (fn === "tagged") return { kind: "decided" };
     if (fn?.body === undefined) {

@@ -1,6 +1,7 @@
 import ts from "@stateward/core/typescript";
 import type { FileContext, Json, StringListRecord, TypeQueries } from "@stateward/core";
-import { classIdOf, packageNameOf } from "../inference/summarize.js";
+import { packageNameOf } from "@stateward/core";
+import { errorClassIdOf } from "../inference/summarize.js";
 import { each, fieldsOf, isString, readStrings, spanOf } from "../inference/summary.js";
 import { scanRunning, stripParentheses } from "../syntax.js";
 import { ALL_GUARDS, guardThrows, type GuardSkips } from "./render-guards.js";
@@ -250,7 +251,8 @@ function classifyTag(
   }
   if (!types.isOwnFile(declaration.file)) {
     const library = packageNameOf(types, declaration.file);
-    const isLibraryBoundary = (libraryBoundaries[library] ?? []).includes(symbol.name);
+    const isLibraryBoundary =
+      library !== undefined && (libraryBoundaries[library] ?? []).includes(symbol.name);
     return { target: undefined, boundary: isLibraryBoundary ? { own: null } : undefined };
   }
   return {
@@ -515,7 +517,7 @@ function chainOf(
   const { classes, ...rest } = found;
   const branches = classes.map((names) => {
     const ids = names.map((name) =>
-      classIdOf(types, ts.isPropertyAccessExpression(name) ? name.name : name),
+      errorClassIdOf(types, ts.isPropertyAccessExpression(name) ? name.name : name),
     );
     return ids.every((id) => id !== undefined) ? ids : null;
   });
@@ -812,7 +814,9 @@ export function summarizeTree(
       const declaration = symbol === undefined ? undefined : types.declarationOf(symbol);
       if (symbol === undefined || declaration === undefined) continue;
       if (types.isOwnFile(declaration.file) || !BOUNDARY_NAME.test(symbol.name)) continue;
-      return { tag: symbol.name, package: packageNameOf(types, declaration.file) };
+      const library = packageNameOf(types, declaration.file);
+      if (library === undefined) continue;
+      return { tag: symbol.name, package: library };
     }
     return undefined;
   };

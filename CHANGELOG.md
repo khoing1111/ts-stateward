@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.3.0
+
+- **Code you do not own is known only by its contract.** A package's JavaScript and the doc
+  comments of its declarations are not read; what a package call throws or rejects with comes from
+  its types, the facts a pack ships for the versions their documentation states, or the config's
+  `facts`. A call none of them states is "its errors are not stated": a note on
+  `errors/catch-misses-error`, "not checked" with the line to add on `errors/throws-doc-mismatch`.
+  No package behaviour is guessed from a name or from `package.json`: the async pack's HTTP client
+  list, RTK Query hooks in `react/effect-response-race`, `useNavigate`, the default
+  `subscribeMethods` and `listenerMethods`, and the React Compiler (now the `reactCompiler`
+  option). A version stateward cannot find makes a version-dependent finding "not checked".
+- **Removed:** `errors/narrow-try`, `ownership/resource-not-released` and the `Release` guarantee,
+  and the shipped `neverRejects` fact for RTK Query's `cacheEntryRemoved`. A config, an ignore
+  comment, the rollout file or a baseline that names a removed rule still loads, with a notice.
+- **Off by default** (under 86% right on real projects): `errors/result-unchecked` (0%) and
+  `errors/catch-hides-unexpected` (57%) are add-ons. A config that sets one in `rules` gets an info
+  line with the figure.
+- **Conventions are opt-in:** `conventions: true` turns on
+  `react/convention/index-key-on-reordered-list` (renamed from `react/index-key-on-reordered-list`)
+  and `unions/non-exhaustive-switch`'s `hiddenCases` (kinds `hidden`, `many-hidden`).
+- **`facts`:** keys resolve as the project imports the module; class (`"Repository.*"`) and
+  package (`"*"`) lines, the most specific winning whole; `"@versions"`; strict `throws` and
+  `rejects`; new kinds `cleanup`, `catches`, `authenticates`, `external`, `extends`,
+  `inheritedFacts`. A quick fix and `check --fix` write the line; `stateward coverage --facts`
+  lists the calls by the findings they decide. `reads` loads with a warning that it has no effect.
+- **New packs (experimental):** `@stateward/plugin-nestjs` (14 rules, 4 of them add-ons, the
+  `stateward routes` report and stated guarantees), `@stateward/plugin-typeorm` (11 rules, 4 of them add-ons,
+  the `typeorm/queries` analysis), `@stateward/plugin-node` (2 add-ons).
+- **Files:** the test files Jest's `testMatch` and `testRegex` and Vitest's `test.include` name are
+  skipped, also from a `--config` a `package.json` script passes; the default `exclude` adds
+  `*.e2e-spec.*`, `*.integration-spec.*` and `e2e/`. `platform` reads Bun, Deno or Workers types
+  as the platform.
+- **JSON (contract 1.1):** `unstated` at the top level, always; `needs` and `unnamed` on a place
+  not checked.
+- **Packs and core:** packs declare `defaultExclude`, `renamed`, `removed` and `facts`, and share
+  analyses (`errors/throws`, `typeorm/queries`) that a rule names in `reads`. New in
+  `@stateward/core`: `Unread`, `unreadFinding`, `followBounded`, `packageVersionOf`,
+  `versionSatisfies`, `versionMajor`, `callFactOf`, `classIdOf`. `releaseTraitOf` takes no options.
+- **Smaller:** `check --timing` shows the shared type checking on its own line; no React-types note
+  in a project that does not import React.
+- **Messages:** `errors/throws-doc-mismatch` says "its type is `any`" for a call it cannot type;
+  `records/lookup-misses-key` shows the code on one line; a long call name is cut from the front
+  (`…ntMetadata.findRelationWithPropertyPath`).
+
 ## 1.2.2
 
 - **`stateward guarantees` says "proven" only when every use was read.** Ignore comments, severities,

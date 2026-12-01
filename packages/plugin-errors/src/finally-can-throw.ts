@@ -1,5 +1,5 @@
 import ts from "@stateward/core/typescript";
-import { defineRule, option, type FileContext } from "@stateward/core";
+import { codeOnOneLine, defineRule, option, type FileContext } from "@stateward/core";
 import {
   hasModifier,
   isBuiltinGlobal,
@@ -8,7 +8,7 @@ import {
   stripParentheses,
   throwsUncaught,
 } from "./syntax.js";
-import { fitted, oneLine, withExample } from "./text.js";
+import { fitted, withExample } from "./text.js";
 
 /** The group the rule belongs to in the docs and in `stateward status`. */
 export const GROUP = "catch";
@@ -139,7 +139,7 @@ function causeOf(node: ts.Node, awaited: boolean, ctx: FileContext): Cause | und
   if (declared === undefined || !throwsUncaught(declared)) return undefined;
   // An async function turns its throw into a rejected promise, which only an `await` rethrows.
   if (hasModifier(declared, ts.SyntaxKind.AsyncKeyword) && !awaited) return undefined;
-  const callee = oneLine(stripParentheses(node.expression).getText(ctx.sourceFile));
+  const callee = codeOnOneLine(stripParentheses(node.expression).getText(ctx.sourceFile));
   return { node, subject: (cut) => `\`${cut(callee)}(…)\` can throw`, kind: "own-function" };
 }
 

@@ -37,7 +37,8 @@ export type Unstable =
   | { kind: "no-dependencies"; hook: string; node: ts.Node };
 
 /** What a name the value depends on is, when it can change. */
-export type Why = "state" | "prop" | "let" | "assigned" | "ref" | "context" | "value" | "hook";
+export type Why =
+  "state" | "prop" | "let" | "assigned" | "ref" | "context" | "value" | "hook" | "package-hook";
 
 /**
  * A name read by a value, and why it can change. `via` is the local helper, callback or object
@@ -140,8 +141,9 @@ function isWrittenTo(name: ts.Identifier | ts.PropertyAccessExpression): boolean
 }
 
 /**
- * Reads one render function's values. `compiled`: the React Compiler memoizes a literal by what
- * it reads, so a literal is stable when everything it reads is.
+ * Reads one render function's values, for a context stated `Stable`. The proof never rests on the
+ * React Compiler: whether it compiles a component is not in the code (it skips a component it
+ * cannot compile), so a literal written in the render is a new value.
  */
 export class StableScope {
   /** The places the current `check` could not read. */
@@ -150,7 +152,6 @@ export class StableScope {
   constructor(
     private readonly types: TypeQueries,
     private readonly fn: RenderFunction,
-    private readonly compiled: boolean,
   ) {}
 
   /**
@@ -195,7 +196,6 @@ export class StableScope {
       ts.isFunctionExpression(node) ||
       ts.isNewExpression(node)
     ) {
-      if (this.compiled) return this.compiledReads(node, depth);
       return { kind: "fresh", what: kindOf(node), reads: this.reading(node, depth).changing, node };
     }
     if (ts.isConditionalExpression(node)) {
@@ -242,24 +242,6 @@ export class StableScope {
     return this.cannot(node, `where \`${short(node)}\` comes from is not followed`);
   }
 
-  /** A literal under the React Compiler: stable when every name it reads from the function is. */
-  private compiledReads(node: ts.Node, depth: number): Unstable | undefined {
-    let found: Unstable | undefined;
-    const visit = (child: ts.Node): void => {
-      if (found !== undefined) return;
-      if (ts.isIdentifier(child) && isReference(child)) {
-        const declaration = this.declarationOf(child);
-        if (declaration !== undefined && this.isLocal(declaration) && !within(declaration, node)) {
-          found = this.identifier(child, depth + 1);
-          return;
-        }
-      }
-      ts.forEachChild(child, visit);
-    };
-    ts.forEachChild(node, visit);
-    return found;
-  }
-
   /**
    * Every value the node is built from that can change, once each, in source order. The names
    * it reads directly are listed, and what the local functions, callbacks and objects it reads
@@ -278,7 +260,8 @@ export class StableScope {
     const asRead = (name: string, found: Unstable | undefined, via: string | undefined): void => {
       if (found === undefined) return;
       const why: Why =
-        found.kind === "changes" && (found.name === name || found.why === "hook")
+        found.kind === "changes" &&
+        (found.name === name || found.why === "hook" || found.why === "package-hook")
           ? found.why
           : "value";
       add({ name, why, ...through(via) });
@@ -406,14 +389,12 @@ export class StableScope {
     if (ts.isParameter(declaration)) return { kind: "changes", name: node.text, why: "prop", node };
     if (ts.isBindingElement(declaration)) return this.binding(declaration, node, depth);
     if (ts.isFunctionDeclaration(declaration)) {
-      return this.compiled
-        ? this.compiledReads(declaration, depth)
-        : {
-            kind: "fresh",
-            what: "function",
-            reads: this.reading(declaration, depth).changing,
-            node: declaration,
-          };
+      return {
+        kind: "fresh",
+        what: "function",
+        reads: this.reading(declaration, depth).changing,
+        node: declaration,
+      };
     }
     if (ts.isVariableDeclaration(declaration)) {
       if ((ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) === 0) {
@@ -474,17 +455,18 @@ export class StableScope {
     if (hook === undefined) {
       const symbol = this.types.symbolAt(callee);
       const declaration = symbol === undefined ? undefined : this.types.declarationOf(symbol);
-      const owner = declaration === undefined ? undefined : this.types.packageOf(declaration.file);
       if (
-        symbol !== undefined &&
-        owner !== undefined &&
-        packageHookValue(owner, symbol.name) === "stable"
+        declaration !== undefined &&
+        !this.types.isOwnFile(declaration.file) &&
+        packageHookValue(this.types, node.getSourceFile().fileName, declaration) === "stable"
       ) {
         return undefined;
       }
-      // A hook of the project: what it returns can change, and nothing here says it does not.
+      // A hook: what it returns can change, and nothing here (the project's code, or the
+      // package's documentation) says it does not.
       if (isHookName(callee.getText())) {
-        return { kind: "changes", name: short(node), why: "hook", node };
+        const own = declaration === undefined || this.types.isOwnFile(declaration.file);
+        return { kind: "changes", name: short(node), why: own ? "hook" : "package-hook", node };
       }
     }
     return this.cannot(node, `\`${short(node)}\` is a call whose result is not followed`);
@@ -770,11 +752,7 @@ export function valueAttributeOf(opening: ts.JsxOpeningLikeElement): {
  * rule reads it (`StableScope.check`), a `value` given through a spread, and a Provider outside
  * any component. Each reads "not checked" in the guarantee.
  */
-export function uncheckedAt(
-  types: TypeQueries,
-  compiled: boolean,
-  opening: ts.JsxOpeningLikeElement,
-): Unchecked[] {
+export function uncheckedAt(types: TypeQueries, opening: ts.JsxOpeningLikeElement): Unchecked[] {
   const { attribute, spread } = valueAttributeOf(opening);
   if (attribute === undefined) {
     return spread
@@ -799,7 +777,7 @@ export function uncheckedAt(
       },
     ];
   }
-  return [...new StableScope(types, fn, compiled).check(init.expression).unchecked];
+  return [...new StableScope(types, fn).check(init.expression).unchecked];
 }
 
 /** The name a dependency starts at: `user` for `user` and `user.id`. */

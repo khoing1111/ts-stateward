@@ -1,4 +1,15 @@
-import type { FactSource, Json } from "@stateward/core";
+import type { FactKey, FactSide, FactSource, Json } from "@stateward/core";
+
+/** Why a package's function is not (fully) known: fixed strings, shown as they are. */
+export const UNKNOWN_REASONS = [
+  // No `facts` line, in the config or a pack, states what the package's function throws (0041).
+  "its errors are not stated",
+  // A line states what the call throws, and not what the promise it returns rejects with: kinds
+  // are strict, so a `throws` line (1.2's style) leaves the promise not stated.
+  "its `facts` line states no `rejects`, the kind its promise needs",
+] as const;
+
+export type UnknownReason = (typeof UNKNOWN_REASONS)[number];
 
 /**
  * The throws facts of one file: JSON, so the engine can cache it
@@ -20,13 +31,34 @@ export type ClassFact = {
   readonly name: string;
   readonly parent: string | null;
   readonly open: boolean;
+  /**
+   * The instance properties the class itself declares, sorted: property declarations, parameter
+   * properties, and `this.x = …` in its constructor. A reading pack decides what a field means
+   * (NestJS reads `statusCode`).
+   */
+  readonly fields: readonly string[];
+  /**
+   * With `open`: the name the declaration writes after `extends` when it does not resolve
+   * (`TypeORMError`), so a hint can name it.
+   */
+  readonly declared?: string;
+  /** With `open`, for a package's class: the package's version that runs, when it is known. */
+  readonly version?: string;
+  /**
+   * With `open`, for a package's class: the `facts` key that names it (core's `factKeyOf`, from its
+   * declaration); absent when its declaration is not found, so no line can name it.
+   */
+  readonly key?: FactKey;
 };
 
 /** Which part of a called function's result a call adds: what it throws, rejects, or both. */
 export type Part = "throws" | "rejects" | "both";
 
 /** One side of a package function's facts: the classes it gives, and why the rest is unknown. */
-export type Side = { readonly classes: readonly string[]; readonly unknown: readonly string[] };
+export type Side = {
+  readonly classes: readonly string[];
+  readonly unknown: readonly string[];
+};
 
 /**
  * What a call into a package throws and rejects with, and where that is known from
@@ -37,8 +69,14 @@ export type PackageFacts = {
   readonly name: string;
   /** "" when the package's version cannot be read. */
   readonly version: string;
-  /** The function's path in the package's types: `remote`, `Client.get`. */
-  readonly fn: string;
+  /**
+   * The `facts` key that names the function (core's `factKeyOf`): its module as the file imports
+   * it (`typeorm`, `node:path`), its name there and the version a line is checked against; or
+   * `unnamed`, the call as written and why no key can name it.
+   */
+  readonly key: FactKey;
+  /** What a line for the function states: `rejects` when the call gives a promise (`factSideOf`). */
+  readonly side: FactSide;
   readonly source: FactSource;
   readonly throws: Side;
   readonly rejects: Side;
@@ -46,8 +84,18 @@ export type PackageFacts = {
 
 /** Something that adds to what the code around it throws. */
 export type Leaf =
-  /** `throw new X(…)`, or a built-in that throws X; `text` is the call that does, null for a `throw`. */
-  | { readonly k: "class"; readonly id: string; readonly text: string | null; readonly at: Span }
+  /**
+   * `throw new X(…)`, or a built-in that throws X; `text` is the call that does, null for a `throw`.
+   * `platform`: the call is into the platform (TypeScript's lib, Node's types, the config's
+   * `platform`).
+   */
+  | {
+      readonly k: "class";
+      readonly id: string;
+      readonly text: string | null;
+      readonly at: Span;
+      readonly platform?: true;
+    }
   /** What cannot be followed, and why (`no declaration`, `callback of unknown origin`, …). */
   | { readonly k: "unknown"; readonly reason: string; readonly text: string; readonly at: Span }
   /**
@@ -69,13 +117,17 @@ export type Leaf =
       readonly text: string;
       readonly at: Span;
     }
-  /** A call into a package: adds `part` of its facts (`throws` where it is called, `rejects` when awaited). */
+  /**
+   * A call into a package: adds `part` of its facts (`throws` where it is called, `rejects` when
+   * awaited). `platform`: the package is the platform's (a Node module, the config's `platform`).
+   */
   | {
       readonly k: "package";
       readonly facts: PackageFacts;
       readonly part: "throws" | "rejects";
       readonly text: string;
       readonly at: Span;
+      readonly platform?: true;
     }
   /**
    * `throw e` of the variable of the catch that starts at `of`: rethrows what reaches it there.
@@ -228,26 +280,54 @@ function readSide(value: Json | undefined): Side | undefined {
   const f = value === undefined ? undefined : fieldsOf(value);
   const classes = readStrings(f?.classes);
   const unknown = readStrings(f?.unknown);
-  return classes === undefined || unknown === undefined ? undefined : { classes, unknown };
+  if (classes === undefined || unknown === undefined) return undefined;
+  return { classes, unknown };
 }
 
-const SOURCES = ["config", "declared", "inferred", "unknown"] as const;
+const SOURCES = ["config", "shipped", "unknown"] as const;
 
 function readSource(value: Json | undefined): FactSource | undefined {
   return SOURCES.find((source) => source === value);
 }
 
+const FACT_SIDES = ["throws", "rejects"] as const;
+
+/** A `FactKey` as `PackageFacts.key` writes it; undefined for anything else. */
+function readKey(value: Json | undefined): FactKey | undefined {
+  const f = value === undefined ? undefined : fieldsOf(value);
+  if (f === undefined || !isString(f.name)) return undefined;
+  if (f.kind === "unnamed") {
+    return isString(f.reason) ? { kind: "unnamed", name: f.name, reason: f.reason } : undefined;
+  }
+  if (f.kind !== "named" || !isString(f.module)) return undefined;
+  if (f.version !== undefined && !isString(f.version)) return undefined;
+  return {
+    kind: "named",
+    module: f.module,
+    name: f.name,
+    ...(f.version === undefined ? {} : { version: f.version }),
+  };
+}
+
 /** Package facts as `PackageFacts` writes them; undefined for anything else. */
 export function readPackageFacts(value: Json | undefined): PackageFacts | undefined {
   const f = value === undefined ? undefined : fieldsOf(value);
-  if (f === undefined || !isString(f.name) || !isString(f.version) || !isString(f.fn)) {
-    return undefined;
-  }
+  if (f === undefined || !isString(f.name) || !isString(f.version)) return undefined;
+  const key = readKey(f.key);
+  const side = FACT_SIDES.find((one) => one === f.side);
   const source = readSource(f.source);
   const throws = readSide(f.throws);
   const rejects = readSide(f.rejects);
-  if (source === undefined || throws === undefined || rejects === undefined) return undefined;
-  return { name: f.name, version: f.version, fn: f.fn, source, throws, rejects };
+  if (
+    key === undefined ||
+    side === undefined ||
+    source === undefined ||
+    throws === undefined ||
+    rejects === undefined
+  ) {
+    return undefined;
+  }
+  return { name: f.name, version: f.version, key, side, source, throws, rejects };
 }
 
 function readEffect(value: Json): Effect | undefined {
@@ -255,10 +335,19 @@ function readEffect(value: Json): Effect | undefined {
   const at = spanOf(f?.at);
   if (f === undefined || at === undefined || !isString(f.k)) return undefined;
   switch (f.k) {
-    case "class":
-      return isString(f.id) && (f.text === null || isString(f.text))
-        ? { k: "class", id: f.id, text: f.text, at }
+    case "class": {
+      return isString(f.id) &&
+        (f.text === null || isString(f.text)) &&
+        (f.platform === undefined || f.platform === true)
+        ? {
+            k: "class",
+            id: f.id,
+            text: f.text,
+            at,
+            ...(f.platform === true ? { platform: true } : {}),
+          }
         : undefined;
+    }
     case "unknown":
       return isString(f.reason) && isString(f.text)
         ? { k: "unknown", reason: f.reason, text: f.text, at }
@@ -273,8 +362,16 @@ function readEffect(value: Json): Effect | undefined {
       const facts = readPackageFacts(f.facts);
       return facts !== undefined &&
         isString(f.text) &&
-        (f.part === "throws" || f.part === "rejects")
-        ? { k: "package", facts, part: f.part, text: f.text, at }
+        (f.part === "throws" || f.part === "rejects") &&
+        (f.platform === undefined || f.platform === true)
+        ? {
+            k: "package",
+            facts,
+            part: f.part,
+            text: f.text,
+            at,
+            ...(f.platform === true ? { platform: true } : {}),
+          }
         : undefined;
     }
     case "maybe": {
@@ -386,7 +483,22 @@ export function readClass(value: Json): ClassFact | undefined {
   const f = fieldsOf(value);
   if (f === undefined || !isString(f.id) || !isString(f.name)) return undefined;
   if ((f.parent !== null && !isString(f.parent)) || typeof f.open !== "boolean") return undefined;
-  return { id: f.id, name: f.name, parent: f.parent, open: f.open };
+  const fields = each(f.fields, (item) => (isString(item) ? item : undefined));
+  if (fields === undefined) return undefined;
+  if (f.declared !== undefined && !isString(f.declared)) return undefined;
+  if (f.version !== undefined && !isString(f.version)) return undefined;
+  const key = f.key === undefined ? undefined : readKey(f.key);
+  if (f.key !== undefined && key === undefined) return undefined;
+  return {
+    id: f.id,
+    name: f.name,
+    parent: f.parent,
+    open: f.open,
+    fields,
+    ...(f.declared === undefined ? {} : { declared: f.declared }),
+    ...(f.version === undefined ? {} : { version: f.version }),
+    ...(key === undefined ? {} : { key }),
+  };
 }
 
 /** Read once per summary object: the engine hands out the same frozen object while it is unchanged. */

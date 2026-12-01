@@ -13,18 +13,6 @@ import { contains, type StateWrite } from "./late-writes.js";
 import { unwrapped } from "./react.js";
 
 /**
- * Packages whose requests manage their own cancellation (TanStack Query, SWR, RTK Query): a call
- * into them is not this effect's to abort.
- */
-const MANAGED_PACKAGES: readonly RegExp[] = [
-  /^@tanstack\//,
-  /^react-query$/,
-  /^swr$/,
-  /^@reduxjs\/toolkit$/,
-  /^@rtk-query\//,
-];
-
-/**
  * A call in an effect whose callee takes an abort signal (a loader that states it can be
  * cancelled), and the state writes that wait for its answer. A call to a function of the component
  * that sets state is its own write (`load(controller.signal)`).
@@ -54,15 +42,6 @@ export type Verdict =
   | { readonly kind: "foreign" }
   /** The effect returns a cleanup stateward cannot read. */
   | { readonly kind: "unreadable" };
-
-function calledFromManagedPackage(types: TypeQueries, call: ts.CallExpression): boolean {
-  const callee = unwrapped(call.expression);
-  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
-  const symbol = types.symbolAt(name);
-  const declaration = symbol === undefined ? undefined : types.declarationOf(symbol);
-  const owner = declaration === undefined ? undefined : types.packageOf(declaration.file);
-  return owner !== undefined && MANAGED_PACKAGES.some((pattern) => pattern.test(owner));
-}
 
 /** The function a name declares, written in the component around the effect (not in the effect). */
 function componentFunction(
@@ -119,7 +98,7 @@ export function loadersIn(
     if (cleanups.functions.some((fn) => fn === node)) return;
     if (ts.isCallExpression(node)) {
       const at = types.signalParameterOf(node);
-      if (at !== undefined && !calledFromManagedPackage(types, node)) {
+      if (at !== undefined) {
         const waiting = writes
           .filter(
             (write) =>

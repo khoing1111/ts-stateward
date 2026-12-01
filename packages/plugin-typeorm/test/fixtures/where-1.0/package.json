@@ -1,0 +1,7 @@
+{
+  "name": "typeorm-one",
+  "private": true,
+  "dependencies": {
+    "typeorm": "^1.0.0"
+  }
+}

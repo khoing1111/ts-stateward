@@ -76,6 +76,7 @@ describe("the timing of a check (check --timing)", () => {
     for (const rule of run.rules) {
       expect(rule.ms).toBe(rule.fileMs + rule.projectMs);
       expect(rule.typeMs).toBeLessThanOrEqual(rule.ms);
+      expect(rule.firstTypeMs).toBeLessThanOrEqual(rule.typeMs);
       expect(rule.allocatedBytes).toBeGreaterThanOrEqual(0);
     }
     expect(run.rules.map((rule) => rule.ms)).toEqual(
@@ -84,6 +85,24 @@ describe("the timing of a check (check --timing)", () => {
     expect(run.programMs).toBeGreaterThan(0);
     expect(run.totalMs).toBeGreaterThanOrEqual(run.programMs);
     expect(run.secondPassMs).toBeUndefined();
+  });
+
+  it("counts the first answer to a type question as shared, and the same question again as the asker's", () => {
+    const plugins: Plugin[] = [
+      { name: "p", description: "p", rules: { literals, again: { ...literals } } },
+    ];
+    const parsed = parseConfig({ preset: "recommended", plugins }, dir);
+    if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+    const timing = createTimingRecorder();
+    createChecker({ config: parsed.value, cwd: dir, cache: false, timing }).check();
+    const run = timing.result();
+    // Both rules ask the same questions on every file: whichever runs first answers them first.
+    const shared = [ruleOf(run, "p/literals"), ruleOf(run, "p/again")].map(
+      (rule) => rule?.firstTypeMs ?? -1,
+    );
+    expect(shared.filter((ms) => ms > 0)).toHaveLength(1);
+    expect(shared.filter((ms) => ms === 0)).toHaveLength(1);
+    expect(run.firstTypeMs).toBe(Math.max(...shared));
   });
 
   it("counts results taken from the cache instead of timing them", () => {

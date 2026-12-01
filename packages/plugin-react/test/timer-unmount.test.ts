@@ -54,11 +54,11 @@ describe("react/timer-runs-after-unmount", () => {
         rule: RULE,
         severity: "warning",
         file: "Interval.tsx",
-        at: 'window.setInterval(() => {\n      setTicks((current) => current + 1);\n      store.dispatch({ type: "tick" });\n    }, 1000)',
-        message: "`ticker` can still run `store.dispatch(…)` after `Ticker` unmounts",
+        at: 'window.setInterval(() => {\n      setTicks((current) => current + 1);\n      localStorage.setItem("ticks", String(Date.now()));\n    }, 1000)',
+        message: "`ticker` can still run `localStorage.setItem(…)` after `Ticker` unmounts",
         hint: quickFix(["useEffect(() => () => clearInterval(ticker.current), []);"]),
         notes: [],
-        fixes: ["Interval.tsx@299: \n  useEffect(() => () => clearInterval(ticker.current), []);"],
+        fixes: ["Interval.tsx@263: \n  useEffect(() => () => clearInterval(ticker.current), []);"],
       },
       {
         rule: RULE,
@@ -70,18 +70,6 @@ describe("react/timer-runs-after-unmount", () => {
         notes: [],
         fixes: [
           "Popover.tsx@427: \n  React.useEffect(() => () => clearTimeout(hideTimer.current), []);",
-        ],
-      },
-      {
-        rule: RULE,
-        severity: "warning",
-        file: "RailMenu.tsx",
-        at: "window.setTimeout(() => navigate(to), 200)",
-        message: "`goTimer` can still run `navigate(…)` after `RailMenu` unmounts",
-        hint: quickFix(["useEffect(() => () => clearTimeout(goTimer.current), []);"]),
-        notes: [],
-        fixes: [
-          "RailMenu.tsx@25: , useEffect | RailMenu.tsx@295: \n  useEffect(() => () => clearTimeout(goTimer.current), []);",
         ],
       },
     ]);
@@ -113,7 +101,8 @@ describe("react/timer-runs-after-unmount", () => {
     expect(at.some((text) => text.includes("console.log"))).toBe(false);
     expect(at).not.toContain("window.setTimeout(() => setOpen(false), 150)");
     expect(ofRule(RULE).filter((finding) => finding.file === "Cleared.tsx")).toHaveLength(1);
-    expect(ofRule(RULE).filter((finding) => finding.file === "RailMenu.tsx")).toHaveLength(1);
+    // `navigate` from a hook is a function like any other: its name does not say what it does.
+    expect(ofRule(RULE).filter((finding) => finding.file === "RailMenu.tsx")).toHaveLength(0);
     expect(ofRule(RULE).filter((finding) => finding.file === "HoverChip.tsx")).toHaveLength(1);
   });
 

@@ -1,9 +1,11 @@
 import ts from "@stateward/core/typescript";
 import {
+  codeOnOneLine,
   defineRule,
   iteratesPlainly,
   matchesName,
   neverRejectsFactOf,
+  reportWithheld,
   option,
   type FileContext,
   type Fix,
@@ -13,7 +15,7 @@ import {
   type OptionsOf,
   type ReadOutcome,
 } from "@stateward/core";
-import { rejectionsOf, type CanReject } from "./rejects.js";
+import { rejectionsOf, rejectsLineOf, type CanReject } from "./rejects.js";
 import { fitted, withExample } from "./text.js";
 
 const EXPLAIN = `# async/pending-state-stuck-on-failure
@@ -67,6 +69,10 @@ When the code is a plain run (a write, some awaited statements, then the write a
 
 \`setLoading(true); await search(); setLoading(false);\` works until \`search()\` fails. The function stops at the \`await\`, \`setLoading(false)\` never runs, and the spinner stays on until the page is reloaded. The same goes for \`setStatus("saving")\` before a save and \`setStatus("saved")\` after it: a failed save shows "saving" for ever.
 
+## When it says “not checked”
+
+A package function says whether it rejects only through its contract, and its types do not say it. When the state would stay running only if such a call fails (\`await axios.get(…)\`, a function of your project that awaits one), the write is listed as not checked, with the \`facts\` line to add: \`facts: { "axios": { "@versions": "1.7.2", "Axios.get": { rejects: ["Error"] } } }\`, or \`neverRejects: true\` for one that never rejects.
+
 ## What it does not catch
 
 It reads the shape of the code, not the names: in one function, state that outlives the call is written (\`setLoading(true)\`, \`this.isSaving = true\`, \`state.phase = "loading"\`, \`setState({ status: "loading" })\`), then a call that can reject is awaited, then the state is written again, but a failure, an early \`return\` or a \`throw\` in between skips that. A promise chain that writes it again only in \`.then()\` counts too. "State that outlives the call" is a setter (\`set…\` with one argument) or a place not declared inside the function: a field of \`this\`, a parameter's field, a module-level variable, a \`useState\` setter of the component around a handler. The finding is on the first write. It does not see:
@@ -74,10 +80,10 @@ It reads the shape of the code, not the names: in one function, state that outli
 - a class component's state set from a value computed elsewhere or an updater (\`this.setState(next)\`, \`this.setState((prev) => …)\`): only an object written in place (\`this.setState({ saving: true })\`) says what is running; a setter with more than one argument;
 - state that is never written again in the same function, or is written again in a different one;
 - a variable declared inside the function: it is gone when the function fails;
-- an \`await\` of a call it cannot see rejecting: a package function with no facts, a function received as a value or a prop (\`this.props.actions.save()\`), a declared function with no body;
+- an \`await\` of a call it cannot see rejecting: a function received as a value or a prop (\`this.props.actions.save()\`), a declared function with no body;
 - a call whose promise settles with its error in the value (\`unwrap()\`, RTK Query's triggers): it does not reject.
 
-A call can reject when stateward can see that it does: \`fetch\`, a request of \`axios\`, \`ky\`, \`ofetch\`, \`got\`, \`node-fetch\` or \`superagent\`, a package function your config's \`facts\` say rejects or throws, \`Promise.all\` of one of those, a \`.then\` or \`.catch\` callback written in place that throws or returns one of those, or a function of your project that throws or awaits one of those outside a \`try\` that catches (every function it calls is read; a \`throw\` after a value typed \`never\` cannot run).
+A call can reject when stateward can see that it does: the platform's \`fetch\`, a package function your config's \`facts\` say rejects or throws, \`Promise.all\` of one of those, a \`.then\` or \`.catch\` callback written in place that throws or returns one of those, or a function of your project that throws or awaits one of those outside a \`try\` that catches (every function it calls is read; a \`throw\` after a value typed \`never\` cannot run).
 
 It guesses what the code means, so it is a warning in every preset, and it is wrong when the failure is handled somewhere it cannot see, such as a caller that always resets the state: say so above the line with \`// stateward-ignore async/pending-state-stuck-on-failure: <why>\`, or list the state's name under \`ignore\` (a state stated \`Pending\` is always checked: an ignore comment hides its finding, and the guarantee then reads not proven).
 
@@ -120,7 +126,7 @@ A data library's own status (React Query, SWR, RTK Query) is the same thing. Whe
 
 ### Say what cannot fail
 
-Say what cannot fail, and the rule believes it: \`facts: { "my-client": { save: { neverRejects: true } } }\` for a package function or a promise property (shipped for RTK Query's \`cacheEntryRemoved\`), a JSDoc \`/** @neverRejects */\` on your own function (not looked into any deeper), or a setter whose type has a member nothing can fill (\`| { status: "failed"; error: never }\`). Say what a package function does reject with \`facts: { "my-client": { save: { rejects: ["Error"] } } }\`.
+Say what cannot fail, and the rule believes it: \`facts: { "my-client": { save: { neverRejects: true } } }\` for a package function or a promise property, a JSDoc \`/** @neverRejects */\` on your own function (not looked into any deeper), or a setter whose type has a member nothing can fill (\`| { status: "failed"; error: never }\`). Say what a package function does reject with \`facts: { "my-client": { save: { rejects: ["Error"] } } }\`.
 
 ## Turn it on or off
 
@@ -563,7 +569,7 @@ type Container = ts.Block | ts.CaseClause | ts.DefaultClause;
 type Awaited = { text: string; call: boolean; args: boolean };
 
 function oneLine(node: ts.Node): string {
-  return node.getText().replace(/\s+/g, " ").trim();
+  return codeOnOneLine(node.getText());
 }
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -685,6 +691,8 @@ type Report = {
   /** Where it is set again after the await. */
   reset: FlagUse | undefined;
   awaited: Awaited;
+  /** The expression awaited, as written. */
+  work: ts.Expression;
   fix: Fix | undefined;
 };
 
@@ -761,6 +769,7 @@ function chainReport(
       value: first.value,
       reset,
       awaited: awaitedOf(chain.root),
+      work: chain.root,
       fix: undefined,
     };
   }
@@ -845,6 +854,7 @@ function analyze(
   rejects: CanReject,
   sink: UncheckedSink,
   statedOnly = false,
+  unstated?: CanReject,
 ): void {
   const { statements } = container;
   statements.forEach((statement, index) => {
@@ -875,9 +885,14 @@ function analyze(
     const found =
       chainReport(statements, index, first, scope) ??
       mainReport(statements, index, first, scope, ctx);
+    if (found === undefined) {
+      if (unstated !== undefined)
+        reportUnstated(statements, index, first, { ...scope, rejects: unstated }, use, ctx);
+      return;
+    }
     // A state whose type has a failure member that nothing can fill (`error: never`) says the
     // request cannot fail. Asked last: it is a type question, and most writes are not reported.
-    if (found === undefined || cannotFail(use, ctx)) return;
+    if (cannotFail(use, ctx)) return;
     const fixes = found.fix === undefined ? [] : [found.fix];
     ctx.report({
       node: found.node,
@@ -887,6 +902,37 @@ function analyze(
       related: oneStateNote(statement, use.flag, ctx, tracked),
       findingKind: "shape",
     });
+  });
+}
+
+/**
+ * The finding a write would have if a package function no `facts` line states could reject: it is
+ * "not checked", with the line to add. Only the package's contract can say, and none does (0041).
+ */
+function reportUnstated(
+  statements: readonly ts.Statement[],
+  index: number,
+  first: { node: ts.Node; value: string },
+  scope: Scope,
+  use: FlagUse,
+  ctx: FileContext,
+): void {
+  const found =
+    chainReport(statements, index, first, scope) ??
+    mainReport(statements, index, first, scope, ctx);
+  if (found === undefined || cannotFail(use, ctx)) return;
+  const line = rejectsLineOf(found.work, ctx);
+  const awaited = fitted((cut) => shownAwaited(found.awaited, cut));
+  ctx.unknown({
+    node: found.node,
+    message: fitted(
+      (cut) =>
+        `not checked: whether \`${cut(found.flag.name)}\` stays \`${cut(found.value)}\` when \`${awaited}\` fails: no \`facts\` line says whether the package function it calls can reject`,
+    ),
+    hint:
+      line === undefined
+        ? 'state in the config\'s `facts` whether the package function it calls rejects (`rejects: ["Error"]`, or `neverRejects: true`)'
+        : `state it in the config: \`${line}\` (or \`neverRejects: true\` when it never rejects)`,
   });
 }
 
@@ -916,6 +962,7 @@ function mainReport(
     value: first.value,
     reset: again,
     awaited: awaitedOf(workExpression(awaitedNode)),
+    work: workExpression(awaitedNode),
     fix:
       again !== undefined && clears(again.value)
         ? wrapFix(statements, from, reset, ctx.file, ctx.sourceFile)
@@ -1475,7 +1522,15 @@ function analyzePending(
     sourceFile: ctx.sourceFile,
     flag: use.flag,
     tracked,
-    rejects: (expression) => neverRejectsFactOf(expression, ctx) === undefined,
+    rejects: (expression) => {
+      const stated = neverRejectsFactOf(expression, ctx);
+      if (stated?.kind === "unread") {
+        const text = codeOnOneLine(expression.getText(ctx.sourceFile));
+        reportWithheld(ctx, stated, expression, `whether \`${text}\` can reject`);
+        return true;
+      }
+      return stated === undefined;
+    },
     rests: (value) => restingValue(value, pending, ctx),
     syncFails: true,
     syncWork: (node) => syncWorkOf(node, ctx),
@@ -2317,6 +2372,7 @@ export const pendingStateStuckOnFailure = defineRule({
     const tracked = trackedWith(ctx.options, ctx);
     const everyState = trackedWith(ctx.options, ctx, false);
     const rejects = rejectionsOf(ctx);
+    const unstated = rejectionsOf(ctx, { unstatedRejects: true });
     const stated = ctx.types.declaresTrait(PENDING);
     const report = reportUnchecked(ctx);
     // What the proof cannot follow, kept to mark the references it lies on.
@@ -2328,7 +2384,7 @@ export const pendingStateStuckOnFailure = defineRule({
     scanUses(ctx, sink);
     const visit = (node: ts.Node): void => {
       if (ts.isBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
-        analyze(node, ctx, tracked, everyState, ctx.options.ignore, rejects, sink);
+        analyze(node, ctx, tracked, everyState, ctx.options.ignore, rejects, sink, false, unstated);
       }
       if (stated && ts.isTypeReferenceNode(node)) checkRunningValues(node, ctx);
       ts.forEachChild(node, visit);

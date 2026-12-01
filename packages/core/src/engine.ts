@@ -1,7 +1,17 @@
 import path from "node:path";
 import type ts from "typescript";
 import { readRollout } from "./rollout.js";
-import { ruleKey, sha1, summaryOf, summaryText, summaryValue } from "./cache.js";
+import { missingAnalysis, readTarget } from "./analyses.js";
+import {
+  analysisKey,
+  deepFreeze,
+  ruleKey,
+  sha1,
+  summaryOf,
+  summaryText,
+  summaryValue,
+  useKey,
+} from "./cache.js";
 import type { CachedSummary, FileEntry, ResultCache, RuleMark, RuleResult } from "./cache.js";
 import { fileLedger, ledgerKey, ledgerTraits, provesOf, tagRulesOf, withRule } from "./ledger.js";
 import { defaultOptions } from "./options.js";
@@ -17,7 +27,11 @@ import {
   ruleSettingWith,
 } from "./severity.js";
 import { matchingOverrides } from "./overrides.js";
-import { defaults } from "./config.js";
+import { unmatchedFacts } from "./package-facts.js";
+import { factsGate } from "./facts-versions.js";
+import type { FactsGate } from "./facts-versions.js";
+import { defaults, packExcludes } from "./config.js";
+import { removedOf, renamesOf } from "./renamed.js";
 import picomatch from "picomatch";
 import { isGlob } from "./tsconfigs.js";
 import type { ProjectUnit } from "./backend/typescript6.js";
@@ -25,6 +39,7 @@ import type { TimingRecorder } from "./timing.js";
 import type {
   PackageFactsConfig,
   FunctionFacts,
+  VerifiedFacts,
   Plugin,
   CheckNotes,
   CheckResult,
@@ -41,6 +56,7 @@ import type {
   Location,
   Options,
   OptionValue,
+  PluginAnalysis,
   ProjectContext,
   RelatedLocation,
   Rule,
@@ -51,6 +67,7 @@ import type {
   SymbolRef,
   TypeQueries,
   UnknownsSetting,
+  UnstatedPlace,
 } from "./types.js";
 
 const RULE_SETTINGS: readonly RuleSetting[] = ["error", "warning", "info", "off"];
@@ -149,28 +166,61 @@ export function missingTypesReason(library: string): string {
 
 /**
  * What the run cannot check as a whole (`CheckResult.notes`): the rules among `rules` whose
- * library's types do not resolve in some project with files, and the projects without
- * `strictNullChecks`. Undefined when there is nothing to say.
+ * library's types do not resolve in some project with files that import it, and the projects without
+ * `strictNullChecks`, and the test-runner configs whose test files could not be read. Undefined
+ * when there is nothing to say.
  */
 function notesOf(
   units: readonly ProjectUnit[],
   rules: readonly { id: string; rule: Rule }[],
+  facts: PackageFactsConfig,
+  gate: FactsGate,
 ): CheckNotes | undefined {
   const missing = new Map<string, Set<string>>();
   const looseNulls: string[] = [];
+  const unreadTestConfigs = new Set<string>();
   for (const unit of units) {
     if (unit.files.length === 0) continue;
     if (!unit.strictNullChecks) looseNulls.push(unit.tsconfig);
+    for (const file of unit.unreadTestConfigs) unreadTestConfigs.add(file);
     for (const entry of rules) {
       const needs = entry.rule.meta.needsTypes;
       if (needs === undefined || needs.modules.some((module) => unit.typesResolve(module)))
         continue;
+      // A project that uses none of the library's modules has nothing for the rule to check:
+      // installing the types would not change that, so there is nothing to say.
+      if (!needs.modules.some((module) => unit.importsModule(module))) continue;
       const ids = missing.get(needs.library) ?? new Set<string>();
       ids.add(entry.id);
       missing.set(needs.library, ids);
     }
   }
-  if (missing.size === 0 && looseNulls.length === 0) return undefined;
+  // A line one project's types resolve is matched (0041: keys resolve through the type checker).
+  const matched = unmatchedFacts(
+    Object.keys(facts).length === 0
+      ? []
+      : units.filter((unit) => unit.files.length > 0).map((unit) => unit.factKeys(facts)),
+    facts,
+  );
+  // The config's facts a project's version leaves out, once each: by the first file of each project.
+  const outOfRange = new Set<string>();
+  for (const unit of units) {
+    const [first] = unit.files;
+    if (first === undefined) continue;
+    for (const left of gate.at(first).withheldFacts) {
+      if (left.source === "config") outOfRange.add(`${left.reason}; they are not applied`);
+    }
+  }
+  if (
+    missing.size === 0 &&
+    looseNulls.length === 0 &&
+    unreadTestConfigs.size === 0 &&
+    matched.unmatched.length === 0 &&
+    matched.notChecked.length === 0 &&
+    outOfRange.size === 0
+  ) {
+    return undefined;
+  }
   const missingTypes: MissingTypes[] = [...missing]
     .sort(([a], [b]) => compareText(a, b))
     .map(([library, ids]) => ({
@@ -178,7 +228,14 @@ function notesOf(
       reason: missingTypesReason(library),
       rules: [...ids].sort(compareText),
     }));
-  return { missingTypes, looseNulls };
+  return {
+    missingTypes,
+    looseNulls,
+    unreadTestConfigs: [...unreadTestConfigs].sort(compareText),
+    unmatchedFacts: matched.unmatched,
+    factsNotChecked: matched.notChecked,
+    factsOutOfRange: [...outOfRange].sort(compareText),
+  };
 }
 
 /** The own files of the projects without `strictNullChecks`. */
@@ -217,7 +274,25 @@ function ignoreScope(config: Config, ran: readonly ActiveRule[]): IgnoreScope {
     known,
     ran: new Set([SYNTAX_RULE_ID, IMPORTS_RULE_ID, ...ran.map((entry) => entry.id)]),
     options: config.ignores,
+    renames: renamesOf(config.plugins),
+    removed: removedOf(config.plugins),
+    offOptions: offOptionsOf(ran),
   };
+}
+
+/** `IgnoreScope.offOptions`: each rule's convention options that are off in the options it ran with. */
+function offOptionsOf(ran: readonly ActiveRule[]): ReadonlyMap<string, readonly string[]> {
+  const found = new Map<string, readonly string[]>();
+  for (const entry of ran) {
+    const off = Object.entries(entry.rule.meta.options ?? {})
+      .filter(
+        ([name, spec]) =>
+          spec.kind === "boolean" && spec.convention === true && entry.options[name] === false,
+      )
+      .map(([name]) => name);
+    if (off.length > 0) found.set(entry.id, off);
+  }
+  return found;
 }
 
 const FAILURE_HINT = "report this to the rule's authors; the rest of the check ran normally";
@@ -236,7 +311,14 @@ type ActiveRule = {
   facts: PackageFactsConfig;
   /** The facts the loaded plugins ship (`Plugin.facts`): part of its cache key too. */
   shippedFacts: PackageFactsConfig;
+  /** Both sets as they hold for a file's project versions (`"@versions"`, `factsVerified`). */
+  gate: FactsGate;
 };
+
+/** The default `exclude` of a config: core's test patterns, then those its packs add. */
+function defaultExcludes(config: Config): readonly string[] {
+  return [...new Set([...defaults.exclude, ...packExcludes(config.plugins)])];
+}
 
 /**
  * The facts every loaded plugin ships, joined in plugin order: per package, per function; a later
@@ -252,6 +334,27 @@ function shippedFactsOf(plugins: readonly Plugin[]): PackageFactsConfig {
   return joined;
 }
 
+/**
+ * The gate of a check's facts: the config's by their `"@versions"`, the packs' by the versions
+ * they were verified on (`Plugin.factsVerified`; a later plugin's range for a package wins).
+ */
+function gateOf(config: Config): FactsGate {
+  const verified: Record<string, VerifiedFacts> = {};
+  for (const plugin of config.plugins) Object.assign(verified, plugin.factsVerified ?? {});
+  return factsGate({
+    facts: config.facts,
+    versions: config.factVersions,
+    shipped: shippedFactsOf(config.plugins),
+    verified,
+    configDir: config.configDir,
+  });
+}
+
+/** What the cache key of a rule or analysis holds of the facts. */
+function factsKey(config: Config, gate: FactsGate, shipped: PackageFactsConfig): unknown {
+  return { config: config.facts, shipped, platform: config.platform, versions: gate.key };
+}
+
 function nodeLocation(node: ts.Node): Location {
   return { file: node.getSourceFile().fileName, start: node.getStart(), end: node.getEnd() };
 }
@@ -264,16 +367,62 @@ function nodeLocation(node: ts.Node): Location {
  */
 type RuleSets = {
   anywhere: readonly RuleEntry[];
+  /** The analyses the rules of `anywhere` read and the config's plugins publish, by id. */
+  analyses: readonly AnalysisRun[];
   /** What to run on `file`: the project rules (for their summaries) and the file rules that are on there. */
   forFile(file: string): readonly RuleEntry[];
   /** Whether findings need to be judged by the file they are in. */
   perFile: boolean;
+  /** The facts of each file, as they hold for its project's versions. */
+  gate: FactsGate;
   /** The setting of a rule at a file, "off" when it is not on there. */
   settingAt(ruleId: string, file: string): RuleSetting;
 };
 
 function isStrings(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+/**
+ * An analysis a rule that runs reads (`ProjectRule.reads`): run once per check, on every file,
+ * whether or not its publisher's rules are on. `key` is its cache key (`analysisKey`); `readers`
+ * are the rules that read it, sorted (the first is named on a failure of its file side).
+ */
+type AnalysisRun = {
+  id: string;
+  analysis: PluginAnalysis;
+  key: string;
+  readers: readonly string[];
+  /** As `FileContext.facts`, `shippedFacts` and `withheldFacts`, for each file. */
+  gate: FactsGate;
+};
+
+/** The analyses the rules read that the config's plugins publish, by id. */
+function analysisRuns(config: Config, rules: readonly RuleEntry[], gate: FactsGate): AnalysisRun[] {
+  const readers = new Map<string, string[]>();
+  for (const entry of rules) {
+    if (entry.rule.kind !== "project") continue;
+    for (const id of entry.rule.reads ?? []) {
+      const list = readers.get(id) ?? [];
+      list.push(entry.id);
+      readers.set(id, list);
+    }
+  }
+  const shippedFacts = shippedFactsOf(config.plugins);
+  const runs: AnalysisRun[] = [];
+  for (const [id, readBy] of [...readers].sort(([a], [b]) => compareText(a, b))) {
+    const target = readTarget(config.plugins, id);
+    if (target.kind !== "found") continue;
+    const facts = factsKey(config, gate, shippedFacts);
+    runs.push({
+      id,
+      analysis: target.analysis,
+      key: analysisKey({ id, analysis: target.analysis, facts }),
+      readers: [...readBy].sort(compareText),
+      gate,
+    });
+  }
+  return runs;
 }
 
 /** The rule's options with each shared list joined with the other rule's (`RuleInfo.sharedOptions`). */
@@ -297,6 +446,7 @@ function entryOf(
   rule: Rule,
   severity: Severity,
   addons: readonly string[],
+  gate: FactsGate,
 ): RuleEntry {
   const id = `${plugin}/${name}`;
   const options = withSharedOptions(
@@ -315,15 +465,17 @@ function entryOf(
     options,
     facts: config.facts,
     shippedFacts: shippedFactsOf(config.plugins),
+    gate,
   };
   return {
     ...active,
-    key: ruleKey({ ...active, facts: { config: active.facts, shipped: active.shippedFacts } }),
+    key: ruleKey({ ...active, facts: factsKey(config, gate, active.shippedFacts) }),
   };
 }
 
 function ruleSets(config: Config, selection: RuleSelection): RuleSets {
   const rolledOut = rolloutSet(config, selection);
+  const gate = gateOf(config);
   const anywhere: RuleEntry[] = [];
   const known = new Map<string, RuleEntry>();
   for (const plugin of config.plugins) {
@@ -339,7 +491,7 @@ function ruleSets(config: Config, selection: RuleSelection): RuleSets {
       // A rule that only an override turns on has no config severity; project findings take
       // their own from the file they are in, so this one is never shown.
       const severity = base === "off" ? rule.meta.defaultSeverity : base;
-      anywhere.push(entryOf(config, plugin.name, name, codeOf(id, rule), severity, addons));
+      anywhere.push(entryOf(config, plugin.name, name, codeOf(id, rule), severity, addons, gate));
     }
   }
   anywhere.sort((a, b) => compareText(a.id, b.id));
@@ -349,7 +501,9 @@ function ruleSets(config: Config, selection: RuleSelection): RuleSets {
   const settings = new Map<string, RuleSetting>();
   return {
     anywhere,
+    analyses: analysisRuns(config, anywhere, gate),
     perFile,
+    gate,
     forFile(file) {
       if (!perFile) return anywhere;
       const matched = matchingOverrides(config, file);
@@ -368,14 +522,22 @@ function ruleSets(config: Config, selection: RuleSelection): RuleSets {
           );
           if (setting === "off") {
             if (entry.rule.summarize === undefined) return [];
-            const quiet = entryOf(config, entry.plugin, entry.name, entry.rule, entry.severity, []);
+            const quiet = entryOf(
+              config,
+              entry.plugin,
+              entry.name,
+              entry.rule,
+              entry.severity,
+              [],
+              gate,
+            );
             return [{ ...quiet, key: `${quiet.key}:quiet`, quiet: true as const }];
           }
           const prefix = `${entry.plugin}/`;
           const addons = addonsWith(config, applied)
             .filter((one) => one.startsWith(prefix))
             .map((one) => one.slice(prefix.length));
-          return [entryOf(config, entry.plugin, entry.name, entry.rule, setting, addons)];
+          return [entryOf(config, entry.plugin, entry.name, entry.rule, setting, addons, gate)];
         });
         variants.set(key, found);
       }
@@ -555,7 +717,8 @@ function fileContext(
   ledger: readonly LedgerRef[] = [],
   marks: RuleMark[] = [],
 ): FileContext {
-  const { id, addons, options, facts, shippedFacts } = entry;
+  const { id, addons, options } = entry;
+  const { facts, shippedFacts, withheldFacts } = entry.gate.at(sourceFile.fileName);
   return {
     file: sourceFile.fileName,
     ledger,
@@ -568,6 +731,7 @@ function fileContext(
     options,
     facts,
     shippedFacts,
+    withheldFacts,
     report(problem) {
       const finding = problemFinding(entry, {
         message: problem.message,
@@ -587,7 +751,7 @@ function fileContext(
       });
       if (finding !== undefined) findings.push(finding);
     },
-    unknown({ message, hint, node, against }) {
+    unknown({ message, hint, node, against, needs, unnamed }) {
       const guarantees = declarationsAgainst(against, types);
       findings.push({
         kind: "unknown",
@@ -597,6 +761,8 @@ function fileContext(
         location: nodeLocation(node),
         ...listedFlag(entry),
         ...(guarantees.length > 0 ? { guarantees } : {}),
+        ...(needs === undefined || needs.length === 0 ? {} : { needs }),
+        ...(unnamed === undefined || unnamed.length === 0 ? {} : { unnamed }),
       });
     },
   };
@@ -606,10 +772,21 @@ function projectContext(
   entry: ActiveRule,
   findings: Finding[],
   marks: RuleMark[] = [],
+  analyses: Readonly<Record<string, Json>> = {},
+  unstated: UnstatedPlace[] = [],
 ): ProjectContext {
   const { id, options } = entry;
   return {
     options,
+    analyses,
+    unstated({ location, needs, unnamed }) {
+      unstated.push({
+        ruleId: id,
+        location,
+        ...(needs === undefined || needs.length === 0 ? {} : { needs }),
+        ...(unnamed === undefined || unnamed.length === 0 ? {} : { unnamed }),
+      });
+    },
     read(ref, outcome) {
       marks.push({ ref: ref.id, trait: ref.trait, outcome });
     },
@@ -628,7 +805,7 @@ function projectContext(
       });
       if (finding !== undefined) findings.push(finding);
     },
-    unknown({ message, hint, location, against }) {
+    unknown({ message, hint, location, against, needs, unnamed }) {
       const guarantees = declarationsAt(against);
       findings.push({
         kind: "unknown",
@@ -638,6 +815,8 @@ function projectContext(
         location,
         ...listedFlag(entry),
         ...(guarantees.length > 0 ? { guarantees } : {}),
+        ...(needs === undefined || needs.length === 0 ? {} : { needs }),
+        ...(unnamed === undefined || unnamed.length === 0 ? {} : { unnamed }),
       });
     },
   };
@@ -723,6 +902,16 @@ function atTheirFiles(
   });
 }
 
+/** A project rule's unstated places, without those in files the config turns the rule off in. */
+function unstatedAtTheirFiles(
+  sets: RuleSets,
+  entry: RuleEntry,
+  found: readonly UnstatedPlace[],
+): readonly UnstatedPlace[] {
+  if (!sets.perFile) return found;
+  return found.filter((one) => sets.settingAt(entry.id, one.location.file) !== "off");
+}
+
 /**
  * Where a project rule's failure is reported: the configured tsconfig when there is one, else the
  * first project's (a glob names no single file).
@@ -764,6 +953,36 @@ function runOnFile(
 }
 
 /**
+ * Runs an analysis's `summarize` on one file, as `runOnFile` a rule's: the error when it threw
+ * (such a result is not cached, and the analysis fails for this check).
+ */
+function runAnalysisOnFile(
+  run: AnalysisRun,
+  sourceFile: ts.SourceFile,
+  types: TypeQueries,
+  same: Map<string, CachedSummary>,
+): { result: RuleResult; failed: false } | { failed: true; error: unknown } {
+  try {
+    const value = run.analysis.summarize({
+      file: sourceFile.fileName,
+      sourceFile,
+      types,
+      ...run.gate.at(sourceFile.fileName),
+    });
+    if (value === undefined) return { result: { findings: [] }, failed: false };
+    const made = summaryOf(value);
+    const summary = same.get(made.hash) ?? made;
+    same.set(summary.hash, summary);
+    return { result: { findings: [], summary }, failed: false };
+  } catch (error) {
+    return { failed: true, error };
+  }
+}
+
+/** Where an analysis's file side first threw in this check, and what. */
+type AnalysisFailure = { readonly file: string; readonly error: unknown };
+
+/**
  * What the rules' file sides leave for their project sides: findings, summaries and what the
  * result's statistics need, and nothing of the programs, so a caller that needs no more of them
  * (a CLI check that tries no fix) can let them go before the project rules run.
@@ -772,6 +991,13 @@ export type FilePhase = {
   readonly sets: RuleSets;
   readonly findings: Finding[];
   readonly summaries: ReadonlyMap<string, ReadonlyMap<string, CachedSummary>>;
+  /** The summaries of each analysis the rules read (`RuleSets.analyses`), by id, then by file. */
+  readonly analysisSummaries: ReadonlyMap<string, ReadonlyMap<string, CachedSummary>>;
+  /**
+   * The analyses whose `summarize` threw on a file, by id: incomplete, so the rules that read
+   * them do not run and each reports the failure.
+   */
+  readonly analysisFailures: ReadonlyMap<string, AnalysisFailure>;
   readonly directives: ReadonlyMap<string, readonly IgnoreDirective[]>;
   readonly fileCount: number;
   /** Test files checked by pattern, when the config's `exclude` replaces the default list. */
@@ -883,7 +1109,10 @@ function* filePhaseSteps(
   const sets = ruleSets(config, selection);
   const rules = sets.anywhere;
   const testFiles = config.replacesDefaultExclude
-    ? defaults.exclude.map((pattern) => ({ pattern, matches: picomatch(pattern, { dot: true }) }))
+    ? defaultExcludes(config).map((pattern) => ({
+        pattern,
+        matches: picomatch(pattern, { dot: true }),
+      }))
     : undefined;
   const testsByPattern = new Map<string, number>();
   const findings: Finding[] = [];
@@ -904,6 +1133,10 @@ function* filePhaseSteps(
       summaries.set(entry.id, new Map());
     }
   }
+  const analysisSummaries = new Map<string, Map<string, CachedSummary>>(
+    sets.analyses.map((run) => [run.id, new Map()]),
+  );
+  const analysisFailures = new Map<string, AnalysisFailure>();
 
   for (const unit of units) {
     fileCount += unit.files.length;
@@ -928,8 +1161,13 @@ function* filePhaseSteps(
           ? before
           : undefined;
       const reusable = holding?.rules;
-      // Results of rules that did not run this time stay while the file's inputs are the same.
+      // Results of rules that did not run this time stay while the file's inputs are the same,
+      // and while a recent run used their rule (`pruneUnused`).
       const results = new Map(reusable ?? []);
+      if (cache !== undefined) {
+        useKey(cache, SYNTAX_RULE_ID);
+        useKey(cache, IMPORTS_RULE_ID);
+      }
       let syntax = results.get(SYNTAX_RULE_ID);
       if (syntax === undefined) {
         syntax = { findings: syntaxFinding(unit, file, cwd) };
@@ -988,6 +1226,7 @@ function* filePhaseSteps(
       if (ledger.stored && cache !== undefined) cache.changed = true;
       ledgerRefs.push(...ledger.refs);
       for (const entry of sets.forFile(file)) {
+        if (cache !== undefined) useKey(cache, entry.key);
         let result = reusable?.get(entry.key);
         if (result === undefined) {
           const sourceFile =
@@ -1025,6 +1264,40 @@ function* filePhaseSteps(
         if (result.marks !== undefined) ledgerMarks.push(...withRule(entry.id, result.marks));
         if (result.summary !== undefined) summaries.get(entry.id)?.set(file, result.summary);
       }
+      for (const run of sets.analyses) {
+        if (cache !== undefined) useKey(cache, run.key);
+        let result = reusable?.get(run.key);
+        if (result === undefined) {
+          const sourceFile =
+            timing === undefined
+              ? boundSourceFile(unit, file)
+              : timed(timing, "program", () => boundSourceFile(unit, file));
+          if (sourceFile === undefined) continue;
+          fileTypes ??= unit.typesFor(file);
+          const types = fileTypes;
+          const ran =
+            timing === undefined
+              ? runAnalysisOnFile(run, sourceFile, types, sameSummaries)
+              : timing.fileSide(run.id, "project", () =>
+                  runAnalysisOnFile(run, sourceFile, timing.timedTypes(types), sameSummaries),
+                );
+          if (cache !== undefined) cache.changed = true;
+          if (ran.failed) {
+            results.delete(run.key);
+            if (!analysisFailures.has(run.id)) {
+              analysisFailures.set(run.id, { file, error: ran.error });
+            }
+            yield { phase: "files", done, total, file, rule: run.id };
+            continue;
+          }
+          result = ran.result;
+          results.set(run.key, result);
+          yield { phase: "files", done, total, file, rule: run.id };
+        } else {
+          timing?.reused(run.id, "project");
+        }
+        if (result.summary !== undefined) analysisSummaries.get(run.id)?.set(file, result.summary);
+      }
       if (fingerprint !== undefined) {
         nextFiles.set(file, {
           fingerprint,
@@ -1048,6 +1321,8 @@ function* filePhaseSteps(
     sets,
     findings,
     summaries,
+    analysisSummaries,
+    analysisFailures,
     directives,
     fileCount,
     testsByPattern: testFiles === undefined ? undefined : testsByPattern,
@@ -1056,7 +1331,7 @@ function* filePhaseSteps(
       units.length > 1
         ? units.map((unit) => ({ tsconfig: unit.tsconfig, files: unit.files.length }))
         : undefined,
-    notes: notesOf(units, rules),
+    notes: notesOf(units, rules, config.facts, sets.gate),
     looseNulls: looseNullFiles(units),
     silenced,
     stated,
@@ -1107,10 +1382,18 @@ export function* projectPhaseSteps(
     phase;
   const silenced = [...phase.silenced];
   const marks = [...phase.ledger.marks];
+  const unstated: UnstatedPlace[] = [];
   const rules = sets.anywhere;
   const total = rules.filter(
     (entry) => entry.rule.kind === "project" && summaries.has(entry.id),
   ).length;
+  const analysisOf = solvedAnalyses(
+    sets.analyses,
+    phase.analysisSummaries,
+    phase.analysisFailures,
+    cache,
+    timing,
+  );
   let done = 0;
   let previous: string | undefined;
   for (const entry of rules) {
@@ -1133,43 +1416,64 @@ export function* projectPhaseSteps(
     previous = entry.id;
     // In file order, so a rule cannot depend on the order the files were visited.
     const sorted = [...fileSummaries].sort(([a], [b]) => compareText(a, b));
-    const inputs = sha1(sorted.map(([file, summary]) => `${file}\u0000${summary.hash}`).join("\n"));
+    const read = readAnalyses(config, entry, analysisOf, tsconfigLocation);
+    if (read.kind === "not-run") {
+      keepSummaries?.set(entry.id, () => summaryMap(sorted));
+      findings.push(...atTheirFiles(sets, entry, read.findings, silenced));
+      continue;
+    }
+    const inputs = sha1(
+      [
+        ...sorted.map(([file, summary]) => `${file}\u0000${summary.hash}`),
+        ...read.fingerprints.map((print) => `\u0001${print}`),
+      ].join("\n"),
+    );
     const before = cache?.projects.get(entry.key);
     if (before?.inputs === inputs) {
       findings.push(...atTheirFiles(sets, entry, before.findings, silenced));
+      unstated.push(...unstatedAtTheirFiles(sets, entry, before.unstated ?? []));
       marks.push(...withRule(entry.id, before.marks ?? []));
       // Built only if a hover asks: a CLI run whose summaries are unchanged never parses them.
       keepSummaries?.set(entry.id, () => (before.summaries ??= summaryMap(sorted)));
       continue;
     }
     const own: Finding[] = [];
-    const read: RuleMark[] = [];
+    const settled: RuleMark[] = [];
+    const ownUnstated: UnstatedPlace[] = [];
     const rule = entry.rule;
     const runCheck = (): ReadonlyMap<string, Json> => {
       const asJson = summaryMap(sorted);
       keepSummaries?.set(entry.id, () => asJson);
-      rule.check(asJson, projectContext(entry, own, read));
+      rule.check(asJson, projectContext(entry, own, settled, read.values(), ownUnstated));
       return asJson;
     };
     try {
       const asJson = timing === undefined ? runCheck() : timing.projectSide(entry.id, runCheck);
-      const settledMarks = sortedMarks(read);
+      const settledMarks = sortedMarks(settled);
       marks.push(...withRule(entry.id, settledMarks));
       if (cache !== undefined) {
         cache.projects.set(entry.key, {
           inputs,
           findings: own,
+          ...(ownUnstated.length === 0 ? {} : { unstated: ownUnstated }),
           ...(settledMarks.length === 0 ? {} : { marks: settledMarks }),
           summaries: asJson,
         });
         cache.changed = true;
       }
+      unstated.push(...unstatedAtTheirFiles(sets, entry, ownUnstated));
     } catch (error) {
       own.push(failureFinding(entry, tsconfigLocation, error));
       cache?.projects.delete(entry.key);
     }
     findings.push(...atTheirFiles(sets, entry, own, silenced));
   }
+  unstated.sort(
+    (a, b) =>
+      compareText(a.location.file, b.location.file) ||
+      a.location.start - b.location.start ||
+      compareText(a.ruleId, b.ruleId),
+  );
 
   const covered = applyIgnores(
     withLooseNullFixes(oneCauseOneMessage(findings, rules), rules, phase.looseNulls),
@@ -1192,6 +1496,7 @@ export function* projectPhaseSteps(
       ...withTagRules(phase.ledger.tagRules),
     },
     ...(phase.notes === undefined ? {} : { notes: phase.notes }),
+    ...(unstated.length === 0 ? {} : { unstated }),
     stats: {
       files: fileCount,
       durationMs: Math.round(performance.now() - started),
@@ -1200,7 +1505,7 @@ export function* projectPhaseSteps(
         : {
             testFiles: [...testsByPattern.values()].reduce((sum, count) => sum + count, 0),
             testFilesByPattern: Object.fromEntries(
-              defaults.exclude.flatMap((pattern) => {
+              defaultExcludes(config).flatMap((pattern) => {
                 const count = testsByPattern.get(pattern);
                 return count === undefined ? [] : [[pattern, count] as const];
               }),
@@ -1208,6 +1513,117 @@ export function* projectPhaseSteps(
           }),
       ...(phase.projects === undefined ? {} : { projects: phase.projects }),
     },
+  };
+}
+
+/** An analysis solved for this check: its fingerprint, and its value when a rule needs it. */
+type Solved =
+  | { readonly kind: "solved"; readonly fingerprint: string; readonly value: () => Json }
+  | { readonly kind: "failed"; readonly error: unknown; readonly file?: string };
+
+/**
+ * Each analysis of the run, solved at most once and only when a rule asks: an analysis whose
+ * summaries are as the cache last saw them keeps its fingerprint, and is solved again only when a
+ * rule that reads it must run.
+ */
+function solvedAnalyses(
+  runs: readonly AnalysisRun[],
+  summaries: ReadonlyMap<string, ReadonlyMap<string, CachedSummary>>,
+  failures: ReadonlyMap<string, AnalysisFailure>,
+  cache: ResultCache | undefined,
+  timing: TimingRecorder | undefined,
+): (id: string) => Solved | undefined {
+  const done = new Map<string, Solved>();
+  const byId = new Map(runs.map((run) => [run.id, run] as const));
+  return (id) => {
+    const known = done.get(id);
+    if (known !== undefined) return known;
+    const run = byId.get(id);
+    if (run === undefined) return undefined;
+    // A file it could not summarize: solved without that file, it would be wrong, not partial.
+    const failed = failures.get(id);
+    if (failed !== undefined) {
+      const solved: Solved = { kind: "failed", error: failed.error, file: failed.file };
+      done.set(id, solved);
+      return solved;
+    }
+    const sorted = [...(summaries.get(id) ?? [])].sort(([a], [b]) => compareText(a, b));
+    const inputs = sha1(sorted.map(([file, summary]) => `${file}\u0000${summary.hash}`).join("\n"));
+    const solve = (): Json => {
+      const solveNow = (): Json => deepFreeze(run.analysis.solve(summaryMap(sorted)));
+      return timing === undefined ? solveNow() : timing.projectSide(id, solveNow);
+    };
+    let solved: Solved;
+    const before = cache?.analyses.get(run.key);
+    try {
+      if (before?.inputs === inputs) {
+        const entry = before;
+        solved = {
+          kind: "solved",
+          fingerprint: entry.fingerprint,
+          value: () => (entry.value ??= solve()),
+        };
+      } else {
+        const value = solve();
+        const fingerprint = sha1(JSON.stringify(value));
+        cache?.analyses.set(run.key, { inputs, fingerprint, value });
+        if (cache !== undefined) cache.changed = true;
+        solved = { kind: "solved", fingerprint, value: () => value };
+      }
+    } catch (error) {
+      cache?.analyses.delete(run.key);
+      solved = { kind: "failed", error };
+    }
+    done.set(id, solved);
+    return solved;
+  };
+}
+
+/**
+ * What a project rule reads (`ProjectRule.reads`): the fingerprints of its analyses for its cache
+ * inputs and their values for its check, or the findings it reports instead of running: one "not
+ * checked" finding for each analysis the config's plugins do not publish (SW4), or a failure.
+ */
+function readAnalyses(
+  config: Config,
+  entry: RuleEntry,
+  analysisOf: (id: string) => Solved | undefined,
+  location: Location,
+):
+  | {
+      readonly kind: "run";
+      readonly fingerprints: readonly string[];
+      values(): Readonly<Record<string, Json>>;
+    }
+  | { readonly kind: "not-run"; readonly findings: readonly Finding[] } {
+  const reads = entry.rule.kind === "project" ? (entry.rule.reads ?? []) : [];
+  const missing: Finding[] = [];
+  const solved: { id: string; fingerprint: string; value: () => Json }[] = [];
+  for (const id of reads) {
+    const found = analysisOf(id);
+    if (found === undefined) {
+      const target = readTarget(config.plugins, id);
+      if (target.kind === "found") continue;
+      missing.push({
+        kind: "unknown",
+        ruleId: entry.id,
+        ...missingAnalysis(entry.id, id, target),
+        location,
+        ...listedFlag(entry),
+      });
+    } else if (found.kind === "failed") {
+      const at = found.file === undefined ? location : { file: found.file, start: 0, end: 0 };
+      const failure = failureFinding(entry, at, found.error);
+      missing.push({ ...failure, message: `${failure.message} (in analysis ${id})` });
+    } else {
+      solved.push({ id, fingerprint: found.fingerprint, value: found.value });
+    }
+  }
+  if (missing.length > 0) return { kind: "not-run", findings: missing };
+  return {
+    kind: "run",
+    fingerprints: solved.map((one) => `${one.id}\u0000${one.fingerprint}`),
+    values: () => Object.fromEntries(solved.map((one) => [one.id, one.value()])),
   };
 }
 

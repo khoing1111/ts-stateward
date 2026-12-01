@@ -26,6 +26,29 @@ describe("loadConfig", () => {
     expect(findConfigFile(dir)).toBeUndefined();
   });
 
+  it("names the line of a `facts` entry that is wrong", async () => {
+    const file = path.join(dir, "stateward.config.mjs");
+    const source = [
+      "export default {",
+      "  plugins: [],",
+      "  facts: {",
+      '    "@acme/nest-kit": {',
+      '      AuthGuard: { authenticates: "yes" },',
+      "      JwtGuard: { authenticates: 1 },",
+      "    },",
+      "  },",
+      "};",
+    ].join("\n");
+    writeFileSync(file, source);
+    expect(await loadConfig(dir)).toEqual({
+      ok: false,
+      errors: [
+        `${file}: facts["@acme/nest-kit"]["AuthGuard"] (line 5).authenticates must be true or false`,
+        `${file}: facts["@acme/nest-kit"]["JwtGuard"] (line 6).authenticates must be true or false`,
+      ],
+    });
+  });
+
   it("loads a TypeScript config and validates it", async () => {
     const file = path.join(dir, "stateward.config.ts");
     const source = [

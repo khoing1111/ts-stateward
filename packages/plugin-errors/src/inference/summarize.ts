@@ -1,7 +1,15 @@
 import ts from "@stateward/core/typescript";
-import type { FileContext, TypeQueries } from "@stateward/core";
+import {
+  classIdOf,
+  codeOnOneLine,
+  declaredPackageOf,
+  factKeyOf,
+  isPlatformDeclaration,
+} from "@stateward/core";
+import type { AnalysisContext, SymbolRef, TypeQueries } from "@stateward/core";
 import { isFunctionBoundary, scanRunning, stripParentheses } from "../syntax.js";
-import { oneLine, shorten } from "../text.js";
+import { shorten, shortenStart } from "../text.js";
+import { cannotRun } from "./unreachable.js";
 import {
   ANY_REJECTS,
   ARRAY_LENGTH,
@@ -15,8 +23,7 @@ import {
   THROWING_GLOBALS,
   REJECTING_MEMBERS,
   THROWING_MEMBERS,
-  builtinId,
-  isNonThrowingReactHook,
+  isBuiltin,
 } from "./builtins.js";
 import type {
   Branch,
@@ -47,6 +54,7 @@ export const REASON = {
   promise: "a promise that is not followed",
   heldPromise: "promise held in a variable",
   accessor: "a getter or setter runs here",
+  untyped: "its type is `any`",
 } as const;
 
 /** Why a callback handed to a call of the platform that is not in the tables adds `unknown`. */
@@ -70,58 +78,42 @@ type Resolved =
   | { kind: "class"; id: string; node: ts.ClassLikeDeclaration }
   | { kind: "parameter"; node: ts.Node }
   | { kind: "no-body" }
-  /** A package's declaration (`id`, `node` in `file`): its facts come from `PackageResolver`. */
-  | { kind: "package"; name: string; id: string; node: ts.Node; file: string }
+  /**
+   * A package's declaration (`id`, `node` in `file`): its facts come from `PackageResolver`.
+   * `platform`: the package is the platform's (Node's types, the config's `platform`).
+   */
+  | { kind: "package"; name: string; id: string; node: ts.Node; file: string; platform: boolean }
   | { kind: "other" };
 
-const TS_LIB = /\/typescript\/lib\/lib\.[^/]*\.d\.ts$/;
-
-/** A declaration of the platform: TypeScript's lib, or a global in a declaration file. */
-function isPlatform(node: ts.Node, file: string): boolean {
-  if (TS_LIB.test(file)) return true;
-  const sourceFile = node.getSourceFile();
-  if (!sourceFile.isDeclarationFile) return false;
-  const module = ts.findAncestor(node.parent, ts.isModuleDeclaration);
-  const enclosing = module === undefined ? undefined : outermostModule(module);
-  // `declare module "x"` is a package; `declare global` is the platform; a namespace is what
-  // its file is.
-  if (enclosing !== undefined && ts.isStringLiteral(enclosing.name)) return false;
-  if (enclosing?.name.text === "global") return true;
-  return !ts.isExternalModule(sourceFile);
-}
-
-/** `axios`, `@tanstack/react-query`, `react` for `@types/react`. */
-function packageName(file: string): string {
-  const at = file.lastIndexOf("/node_modules/");
-  const parts = (at < 0 ? file : file.slice(at + "/node_modules/".length)).split("/");
-  const [first = "", second = ""] = parts;
-  if (first === "@types") return second.includes("__") ? `@${second.replace("__", "/")}` : second;
-  return first.startsWith("@") ? `${first}/${second}` : first;
-}
-
 /**
- * The package a declaration outside the project belongs to: by its node_modules folder, or, for a
- * package linked from elsewhere (a workspace package, whose real path has no node_modules), by
- * the name in its package.json.
+ * The id of the class a name refers to, and its declaration when the class is one the summaries
+ * describe (of the project or a package); a class of the platform has none.
  */
-export function packageNameOf(types: TypeQueries, file: string): string {
-  return file.includes("/node_modules/")
-    ? packageName(file)
-    : (types.packageOf(file) ?? packageName(file));
-}
-
-/** The outermost of nested module declarations (`declare global { namespace X { … } }`). */
-function outermostModule(module: ts.ModuleDeclaration): ts.ModuleDeclaration {
-  const outer = ts.findAncestor(module.parent, ts.isModuleDeclaration);
-  return outer === undefined ? module : outermostModule(outer);
-}
-
-/** The name of the `declare module "x"` a declaration sits in. */
-function ambientModuleName(node: ts.Node): string | undefined {
-  const module = ts.findAncestor(node.parent, ts.isModuleDeclaration);
-  if (module === undefined) return undefined;
-  const outer = outermostModule(module);
-  return ts.isStringLiteral(outer.name) ? outer.name.text : undefined;
+function classIdAndDeclaration(
+  types: TypeQueries,
+  node: ts.Node,
+):
+  | {
+      readonly id: string;
+      readonly symbol: SymbolRef;
+      readonly declaration: { readonly file: string; readonly node: ts.Node } | undefined;
+    }
+  | undefined {
+  const id = classIdOf(types, node);
+  if (id === undefined) return undefined;
+  const name = ts.isPropertyAccessExpression(node)
+    ? node.name
+    : ts.isQualifiedName(node)
+      ? node.right
+      : node;
+  const symbol = types.symbolAt(name);
+  const declaration = symbol === undefined ? undefined : types.declarationOf(symbol);
+  if (symbol === undefined || declaration === undefined) return undefined;
+  // The platform's classes the analysis knows are its error classes; it describes none.
+  if (isBuiltin(id)) {
+    return BUILTIN_ERRORS.has(symbol.name) ? { id, symbol, declaration: undefined } : undefined;
+  }
+  return { id, symbol, declaration };
 }
 
 /**
@@ -276,7 +268,15 @@ function calledName(callee: ts.Expression): ts.Identifier | undefined {
 }
 
 function textOf(node: ts.Node, sourceFile: ts.SourceFile): string {
-  return shorten(oneLine(node.getText(sourceFile)), TEXT_MAX);
+  return shorten(codeOnOneLine(node.getText(sourceFile)), TEXT_MAX);
+}
+
+/**
+ * The function a call or `new` names, as written, shortened from the start: each call of a chain
+ * keeps its own name (`…createQueryBuilder().delete`, `…delete().from`).
+ */
+function calleeTextOf(callee: ts.Node, sourceFile: ts.SourceFile): string {
+  return shortenStart(codeOnOneLine(callee.getText(sourceFile)), TEXT_MAX);
 }
 
 /** Inside one function: what it returns, the `reject` of a `new Promise`. */
@@ -299,12 +299,42 @@ export type PackageCall = {
   readonly id: string;
   readonly node: ts.Node;
   readonly file: string;
+  /**
+   * What the call is made through (`repo.save`, `join`): the module the file imports it from, and
+   * whether it is called or constructed, decide its `facts` line.
+   */
+  readonly through: ts.Expression;
+  /**
+   * For a method called on a value (`repo.save()`): the nearest of `names`, classes or interfaces
+   * of the call's package, that the value's type is or extends; undefined when it is none of them,
+   * or its type is not read. Absent for a call with no receiver.
+   */
+  readonly receiverClass?: (names: ReadonlySet<string>) => string | undefined;
 };
 
-/** Finds what a call into a package throws; its classes, when it read some. */
+/**
+ * Whether the facts say a call into a package throws and rejects with nothing (`throws: []`), as
+ * the React pack says of React's hooks: the call then adds nothing, not even a package effect.
+ */
+export type QuietCall = (
+  call: Pick<PackageCall, "node"> & { readonly through?: ts.Node | undefined },
+) => boolean;
+
+/** Finds what a call into a package throws, from its `facts` line; the classes the line states. */
 export type PackageResolver = (call: PackageCall) => {
   readonly facts: PackageFacts;
   readonly classes: readonly ClassFact[];
+};
+
+/**
+ * A `@throws` on a declaration of the project's own without a body (a `.d.ts` of its package, a
+ * `declare module`): the classes it names, and what it names that is not a class, as leaves at
+ * the call.
+ */
+type Tag = {
+  readonly promise: boolean;
+  readonly classes: readonly string[];
+  readonly leaves: readonly Leaf[];
 };
 
 /** `package:zod#ZodError`: a package's class, by its package and name, the same from its types and its source. */
@@ -313,29 +343,22 @@ export function packageClassId(name: string, className: string): string {
 }
 
 /**
- * The id a class named in code has in the summaries (`builtin:TypeError`, `package:zod#ZodError`,
- * or the qualified id of a class of the project), without its facts; undefined when the name
- * resolves to nothing.
+ * The id `errors/throws` gives the error class a name refers to (core's `classIdOf`): undefined
+ * for a name of the platform that is not one of its error classes.
  */
-export function classIdOf(types: TypeQueries, name: ts.Node): string | undefined {
-  const symbol = types.symbolAt(name);
-  const declaration = symbol === undefined ? undefined : types.declarationOf(symbol);
-  if (symbol === undefined || declaration === undefined) return undefined;
-  if (types.isOwnFile(declaration.file)) return symbol.id;
-  if (isPlatform(declaration.node, declaration.file)) {
-    return BUILTIN_ERRORS.has(symbol.name) ? builtinId(symbol.name) : undefined;
-  }
-  return packageClassId(
-    ambientModuleName(declaration.node) ?? packageNameOf(types, declaration.file),
-    symbol.name,
-  );
+export function errorClassIdOf(types: TypeQueries, name: ts.Node): string | undefined {
+  return classIdAndDeclaration(types, name)?.id;
 }
 
 /**
- * The throws facts of the file (see summary.ts). With `packages`, a call into a package carries
- * its facts; without (a package's own source), it is unknown.
+ * The throws facts of the file (see summary.ts): a call into a package carries its facts
+ * (`packages`).
  */
-export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): ThrowsSummary {
+export function summarizeThrows(
+  ctx: Pick<AnalysisContext, "sourceFile" | "types">,
+  quiet: QuietCall,
+  packages: PackageResolver,
+): ThrowsSummary {
   const { sourceFile, types } = ctx;
   const classes = new Map<string, ClassFact>();
   const spanOf = (node: ts.Node): Span => [node.getStart(sourceFile), node.getEnd()];
@@ -351,26 +374,10 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
   // ---- classes --------------------------------------------------------------------------------
 
   const classRef = (node: ts.Node, depth = 0): string | undefined => {
-    const name = ts.isPropertyAccessExpression(node)
-      ? node.name
-      : ts.isQualifiedName(node)
-        ? node.right
-        : node;
-    const symbol = types.symbolAt(name);
-    const declaration = symbol === undefined ? undefined : types.declarationOf(symbol);
-    if (symbol === undefined || declaration === undefined) return undefined;
-    const own = types.isOwnFile(declaration.file);
-    if (!own && isPlatform(declaration.node, declaration.file)) {
-      return BUILTIN_ERRORS.has(symbol.name) ? builtinId(symbol.name) : undefined;
-    }
-    // A package's class is named by its package and name: its types, its source and the config
-    // all name it so.
-    const id = own
-      ? symbol.id
-      : packageClassId(
-          ambientModuleName(declaration.node) ?? packageNameOf(types, declaration.file),
-          symbol.name,
-        );
+    const found = classIdAndDeclaration(types, node);
+    if (found === undefined) return undefined;
+    const { id, declaration, symbol } = found;
+    if (declaration === undefined) return id;
     let classNode: ts.ClassLikeDeclaration | undefined;
     if (ts.isClassDeclaration(declaration.node) || ts.isClassExpression(declaration.node)) {
       classNode = declaration.node;
@@ -385,20 +392,89 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
     if (classNode === undefined) return undefined;
     if (!classes.has(id)) {
       // Placeholder first: a class that (wrongly) extends itself stops here.
-      classes.set(id, { id, name: symbol.name, parent: null, open: true });
+      classes.set(id, { id, name: symbol.name, parent: null, open: true, fields: [] });
       const base = classNode.heritageClauses
         ?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
         ?.types.at(0)?.expression;
       const parent =
         base === undefined || depth >= MAX_CLASS_DEPTH ? undefined : classRef(base, depth + 1);
+      const open = base !== undefined && parent === undefined;
+      const written = base === undefined ? undefined : writtenName(base);
+      // A package's class whose parent is not followed: the `facts` key a hint names it by.
+      const key =
+        open && !types.isOwnFile(declaration.file)
+          ? factKeyOf(types, declaration, node)
+          : undefined;
       classes.set(id, {
         id,
         name: symbol.name,
         parent: parent ?? null,
-        open: base !== undefined && parent === undefined,
+        open,
+        fields: fieldsOf(classNode),
+        ...(open && written !== undefined ? { declared: written } : {}),
+        ...(key === undefined ? {} : { key }),
       });
     }
     return id;
+  };
+
+  /**
+   * A package's classes a call gives whose parents are not read yet (named only by a facts line,
+   * or extending what its source does not resolve): the parent its declarations state, so
+   * `EntityNotFoundError → TypeORMError → Error` is known without a facts line. A class whose
+   * declarations do not say stays open, with the package's version for the hint.
+   */
+  const declaredParents = (
+    packageName: string,
+    ids: readonly string[],
+    facts: PackageFacts,
+  ): void => {
+    const prefix = packageClassId(packageName, "");
+    const queue = [...ids];
+    const seen = new Set<string>();
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      if (seen.has(id) || !id.startsWith(prefix)) continue;
+      seen.add(id);
+      const known = classes.get(id);
+      if (known !== undefined && !known.open) {
+        if (known.parent !== null) queue.push(known.parent);
+        continue;
+      }
+      const name = known?.name ?? id.slice(prefix.length);
+      const declaration = types.exportedClassOf(packageName, name);
+      const declaredName =
+        declaration !== undefined &&
+        (ts.isClassDeclaration(declaration.node) || ts.isClassExpression(declaration.node))
+          ? declaration.node.name
+          : undefined;
+      if (declaredName !== undefined && classIdOf(types, declaredName) === id) {
+        classes.delete(id);
+        const read = classRef(declaredName) === id ? classes.get(id) : undefined;
+        if (read !== undefined && !read.open) {
+          if (read.parent !== null) queue.push(read.parent);
+          continue;
+        }
+      }
+      const now = classes.get(id);
+      const declared = now?.declared ?? known?.declared;
+      // Named from its declaration when there is one; with none, no key can name it.
+      const key =
+        now?.key ??
+        known?.key ??
+        (declaration === undefined || declaredName === undefined
+          ? undefined
+          : factKeyOf(types, declaration, declaredName));
+      classes.set(id, {
+        id,
+        name,
+        parent: null,
+        open: true,
+        fields: now?.fields ?? known?.fields ?? [],
+        ...(declared === undefined ? {} : { declared }),
+        ...(facts.version === "" ? {} : { version: facts.version }),
+        ...(key === undefined ? {} : { key }),
+      });
+    }
   };
 
   // ---- leaves ---------------------------------------------------------------------------------
@@ -411,45 +487,72 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
   });
   const classLeaves = (ids: readonly string[], text: string | null, node: ts.Node): Leaf[] =>
     ids.map((id) => ({ k: "class", id, text, at: spanOf(node) }));
+  /** The classes a call into the platform throws (`new URL(…)`, `JSON.parse(…)`). */
+  const platformLeaves = (ids: readonly string[], text: string, node: ts.Node): Leaf[] =>
+    ids.map((id) => ({ k: "class", id, text, at: spanOf(node), platform: true }));
 
   /**
    * A call into a package, by its facts: what it throws where it is called (`sync`) and what its
-   * promise rejects with. Undefined for one of React's hooks that throw nothing.
+   * promise rejects with. Undefined for a call the facts say throws nothing (`QuietCall`).
+   *
+   * The config's or a pack's `facts` for the function are taken as they are; without a line it is
+   * unknown. A `@throws` on its declaration is read only when the declaration is the project's own
+   * (same package as this file): a package's doc comments are not its contract (0041).
    */
   const packageLeaves = (
     resolved: Extract<Resolved, { kind: "package" }>,
     text: string,
-    node: ts.Node,
+    node: ts.Expression,
   ): { sync: Leaf[]; promise: Leaf[] } | undefined => {
-    if (isNonThrowingReactHook(resolved.name, text)) return undefined;
-    // A declaration whose JSDoc was read (a project's own `.d.ts`): what its `@throws` says.
-    const tagged = taggedLeaves(resolved.node, text, node);
-    if (tagged !== undefined) return tagged;
-    if (packages === undefined) {
-      const leaf = unknownLeaf(`package ${resolved.name}`, text, node);
-      return { sync: [leaf], promise: [leaf] };
+    const target = ts.isPropertyAccessExpression(node) ? node.expression : undefined;
+    const call: PackageCall = {
+      ...resolved,
+      through: node,
+      ...(target === undefined
+        ? {}
+        : {
+            receiverClass: (names: ReadonlySet<string>) =>
+              types.genericBaseOf(target, resolved.name, names)?.name,
+          }),
+    };
+    if (quiet(call)) return undefined;
+    // A declaration of the project's own (a `.d.ts`, a `declare module`): its tag is the
+    // developer's statement, taken as it is.
+    if (types.packageOf(resolved.file) === types.packageOf(sourceFile.fileName)) {
+      const doc = taggedOf(resolved.node, text, node);
+      if (doc !== undefined) {
+        const leaves = [...classLeaves(doc.classes, `${text}(…)`, node), ...doc.leaves];
+        return doc.promise ? { sync: [], promise: leaves } : { sync: leaves, promise: [] };
+      }
     }
-    const found = packages(resolved);
+    const found = packages(call);
     for (const fact of found.classes) if (!classes.has(fact.id)) classes.set(fact.id, fact);
-    const at = spanOf(node);
     const { facts } = found;
+    declaredParents(resolved.name, [...facts.throws.classes, ...facts.rejects.classes], facts);
+    const at = spanOf(node);
     const side = (part: "throws" | "rejects"): Leaf[] =>
       facts[part].classes.length > 0 || facts[part].unknown.length > 0
-        ? [{ k: "package", facts, part, text, at }]
+        ? [
+            {
+              k: "package",
+              facts,
+              part,
+              text,
+              at,
+              ...(resolved.platform ? { platform: true } : {}),
+            },
+          ]
         : [];
     return { sync: side("throws"), promise: side("rejects") };
   };
 
   /**
-   * What a declaration without a body says it throws with `@throws` (on any of its overloads), as
-   * leaves at the call; undefined without a tag. On a function that returns a promise the tag
-   * is what the promise rejects with.
+   * What a declaration without a body says it throws with `@throws` (on any of its overloads):
+   * its classes, and a leaf at the call for each entry that names no class it finds or has no
+   * type. Undefined without a tag. On a function that returns a promise the tag is what the
+   * promise rejects with.
    */
-  const taggedLeaves = (
-    declaration: ts.Node,
-    text: string,
-    at: ts.Node,
-  ): { sync: Leaf[]; promise: Leaf[] } | undefined => {
+  const taggedOf = (declaration: ts.Node, text: string, at: ts.Node): Tag | undefined => {
     const signatures =
       ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)
         ? signaturesOf(declaration)
@@ -457,27 +560,30 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
     const doc = docOf(declaration, ...(signatures.length > 0 ? signatures : [declaration]));
     if (doc === null) return undefined;
     const span = spanOf(at);
-    const leaves: Leaf[] = [
-      ...doc.entries.map((entry): Leaf =>
-        entry.id === null
-          ? {
-              k: "unknown",
-              reason: "`@throws` names a class that is not found",
-              text: entry.name,
-              at: span,
-            }
-          : { k: "class", id: entry.id, text: `${text}(…)`, at: span },
-      ),
-      ...doc.untyped.map((): Leaf => ({
-        k: "unknown",
-        reason: "`@throws` without a type",
-        text: "@throws",
-        at: span,
-      })),
-    ];
-    return ts.isFunctionLike(declaration) && types.returnsPromiseLike(declaration)
-      ? { sync: [], promise: leaves }
-      : { sync: leaves, promise: [] };
+    return {
+      promise: ts.isFunctionLike(declaration) && types.returnsPromiseLike(declaration),
+      classes: doc.entries.flatMap((entry) => (entry.id === null ? [] : [entry.id])),
+      leaves: [
+        ...doc.entries.flatMap((entry): Leaf[] =>
+          entry.id === null
+            ? [
+                {
+                  k: "unknown",
+                  reason: "`@throws` names a class that is not found",
+                  text: entry.name,
+                  at: span,
+                },
+              ]
+            : [],
+        ),
+        ...doc.untyped.map((): Leaf => ({
+          k: "unknown",
+          reason: "`@throws` without a type",
+          text: "@throws",
+          at: span,
+        })),
+      ],
+    };
   };
 
   /** The leaf of a name that cannot be followed, by what it resolved to. */
@@ -486,6 +592,10 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
     text: string,
     node: ts.Node,
   ): Leaf | undefined => {
+    // A callee typed `any` (an untyped `require`): no type states what it is, so no line can.
+    if ((resolved === undefined || resolved.kind === "other") && types.hasNoType(node)) {
+      return unknownLeaf(REASON.untyped, text, node);
+    }
     switch (resolved?.kind) {
       case undefined:
         return unknownLeaf(REASON.noDeclaration, text, node);
@@ -495,7 +605,7 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
         return unknownLeaf(REASON.callback, text, node);
       case "package":
         // Handled by `packageLeaves` where a call can be one.
-        return isNonThrowingReactHook(resolved.name, text)
+        return quiet({ node: resolved.node, through: node })
           ? undefined
           : unknownLeaf(`package ${resolved.name}`, text, node);
       case "other":
@@ -764,7 +874,7 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
       return [];
     }
     const name = calledName(callee);
-    const text = textOf(callee, sourceFile);
+    const text = calleeTextOf(callee, sourceFile);
     if (name === undefined) {
       expression(callee, walk);
       evaluateArguments(node, walk);
@@ -830,7 +940,7 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
             return [];
           case "any":
             elements(first, walk);
-            return classLeaves([ANY_REJECTS], `${text}(…)`, node);
+            return platformLeaves([ANY_REJECTS], `${text}(…)`, node);
           case "reject":
             return first === undefined ? [] : thrown(first, walk);
           case "resolve":
@@ -859,14 +969,14 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
         }
       }
       if (key === "fetch") {
-        return classLeaves(
+        return platformLeaves(
           signalOf(args[1]) ? [...FETCH_REJECTS, FETCH_ABORT] : FETCH_REJECTS,
           `${text}(…)`,
           node,
         );
       }
       const rejects = REJECTING_MEMBERS.get(key);
-      if (rejects !== undefined) return classLeaves(rejects, `${text}(…)`, node);
+      if (rejects !== undefined) return platformLeaves(rejects, `${text}(…)`, node);
       const throws =
         resolved.owner === null
           ? (THROWING_GLOBALS.get(key) ??
@@ -875,7 +985,7 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
             key === "Number.toString" && args.length === 0
             ? []
             : (THROWING_MEMBERS.get(key) ?? []);
-      walk.sink.push(...classLeaves(throws, `${text}(…)`, node));
+      walk.sink.push(...platformLeaves(throws, `${text}(…)`, node));
       return mapping && MAPPING_METHODS.has(key) ? mapped : [];
     }
 
@@ -941,7 +1051,7 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
   const construct = (node: ts.NewExpression, walk: Walk): Effect[] => {
     const callee = stripParentheses(node.expression);
     const name = calledName(callee);
-    const text = textOf(callee, sourceFile);
+    const text = calleeTextOf(callee, sourceFile);
     const args = node.arguments ?? [];
     if (name === undefined) {
       expression(callee, walk);
@@ -968,7 +1078,7 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
             ? []
             : (THROWING_CONSTRUCTORS.get(resolved.name) ??
               (resolved.name === "Array" && args.length === 1 ? ARRAY_LENGTH : []));
-        walk.sink.push(...classLeaves(throws, `new ${text}(…)`, node));
+        walk.sink.push(...platformLeaves(throws, `new ${text}(…)`, node));
         if (!DEFERRED_CALLERS.has(resolved.name)) {
           walk.sink.push(...mayRun(args, `new ${text}`, callee, walk));
         }
@@ -1109,7 +1219,8 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
     } else if (ts.isTryStatement(node)) {
       walk.sink.push(tryOf(node, walk.scope));
     } else if (ts.isThrowStatement(node)) {
-      walk.sink.push(...thrown(node.expression, walk));
+      // A `throw` no value can reach (an exhaustive switch's `default`) throws nothing.
+      if (!cannotRun(types, node)) walk.sink.push(...thrown(node.expression, walk));
     } else if (ts.isReturnStatement(node)) {
       if (node.expression !== undefined) {
         walk.scope.returns.push(...flowing(node.expression, walk));
@@ -1413,7 +1524,7 @@ export function summarizeThrows(ctx: FileContext, packages?: PackageResolver): T
         const id = ts.isTypeReferenceNode(type) ? classRef(type.typeName) : undefined;
         entries.push({
           id: id ?? null,
-          name: shorten(oneLine(type.getText(sourceFile)), TEXT_MAX),
+          name: shorten(codeOnOneLine(type.getText(sourceFile)), TEXT_MAX),
           at: spanOf(type),
         });
       }
@@ -1571,7 +1682,9 @@ function resolveWith(types: TypeQueries, name: ts.Node): Resolved | undefined {
   if (symbol === undefined || declaration === undefined) return undefined;
   const node = declaration.node;
   if (!types.isOwnFile(declaration.file)) {
-    if (isPlatform(node, declaration.file)) {
+    // `declare module "x";` gives every import `any`: no type states anything, so no declaration.
+    if (ts.isModuleDeclaration(node) && node.body === undefined) return undefined;
+    if (isPlatformDeclaration(node, declaration.file)) {
       const parent = node.parent;
       const owner =
         (ts.isMethodSignature(node) || ts.isPropertySignature(node)) &&
@@ -1580,13 +1693,68 @@ function resolveWith(types: TypeQueries, name: ts.Node): Resolved | undefined {
           : null;
       return { kind: "platform", owner, name: symbol.name };
     }
+    // Outside the project and of no package stateward can name: as a name with no declaration.
+    const packageName = declaredPackageOf(types, declaration);
+    if (packageName === undefined) return undefined;
     return {
       kind: "package",
-      name: ambientModuleName(node) ?? packageNameOf(types, declaration.file),
+      name: packageName,
       id: symbol.id,
       node,
       file: declaration.file,
+      platform: types.isPlatformName(name),
     };
   }
   return ownKind(node, symbol.id);
+}
+
+/**
+ * The instance properties a class declares itself, sorted: property declarations (not static),
+ * parameter properties, and `this.x = …` statements of its constructor.
+ */
+/** The name an `extends` expression ends in (`TypeORMError_1.TypeORMError`), else undefined. */
+function writtenName(base: ts.Expression): string | undefined {
+  const value = stripParentheses(base);
+  if (ts.isIdentifier(value)) return value.text;
+  return ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
+}
+
+function fieldsOf(node: ts.ClassLikeDeclaration): string[] {
+  const names = new Set<string>();
+  const isStatic = (member: ts.ClassElement): boolean =>
+    (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) !== 0;
+  for (const member of node.members) {
+    if (ts.isPropertyDeclaration(member) && !isStatic(member)) {
+      const name = memberName(member.name);
+      if (name !== undefined) names.add(name);
+    }
+    if (ts.isConstructorDeclaration(member)) {
+      for (const parameter of member.parameters) {
+        if (
+          ts.isParameterPropertyDeclaration(parameter, member) &&
+          ts.isIdentifier(parameter.name)
+        ) {
+          names.add(parameter.name.text);
+        }
+      }
+      for (const statement of member.body?.statements ?? []) {
+        if (!ts.isExpressionStatement(statement)) continue;
+        const expression = statement.expression;
+        if (
+          ts.isBinaryExpression(expression) &&
+          expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ts.isPropertyAccessExpression(expression.left) &&
+          expression.left.expression.kind === ts.SyntaxKind.ThisKeyword
+        ) {
+          names.add(expression.left.name.text);
+        }
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+function memberName(name: ts.PropertyName): string | undefined {
+  if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name)) return name.text;
+  return ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined;
 }

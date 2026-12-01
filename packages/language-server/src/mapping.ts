@@ -9,7 +9,7 @@ import {
   type SemanticTokens,
   type TextEdit as LspTextEdit,
 } from "vscode-languageserver";
-import { ignoreFix, laidOutHint } from "@stateward/core/internal";
+import { factLineFixes, ignoreFix, laidOutHint } from "@stateward/core/internal";
 import type {
   Finding,
   FixForm,
@@ -201,6 +201,36 @@ export function toIgnoreAction(
 ): CodeAction | undefined {
   const form = ignoreFix(finding, files.textOf(finding.location.file));
   return form === undefined ? undefined : toCodeAction(form, diagnostic, files);
+}
+
+/**
+ * The `facts` lines a "not checked" finding needs (`Finding.needs`), each as two quick fixes on the
+ * config file: "state that `<call>` throws nothing" and "state what `<call>` throws…", which leaves
+ * `ErrorClass` for the developer. None when the config's `facts` cannot be edited safely. Never
+ * applied by "fix all": each states a fact about a package, so the developer chooses it.
+ */
+export function toFactActions(
+  finding: Finding,
+  diagnostic: Diagnostic,
+  files: FileMapper,
+  configFile: string,
+): CodeAction[] {
+  if (finding.kind !== "unknown" || finding.needs === undefined) return [];
+  return factLineFixes(configFile, files.textOf(configFile), finding.needs).map((fix) =>
+    toCodeAction(
+      {
+        title: fix.title,
+        edits: [
+          {
+            location: { file: configFile, start: fix.edit.start, end: fix.edit.end },
+            newText: fix.edit.newText,
+          },
+        ],
+      },
+      diagnostic,
+      files,
+    ),
+  );
 }
 
 function isBefore(a: Position, b: Position): boolean {

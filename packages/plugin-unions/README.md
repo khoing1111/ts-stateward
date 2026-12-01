@@ -47,15 +47,16 @@ Every key of the config: [config.md](https://github.com/khoing1111/ts-stateward/
 
 ## Rules
 
-| Rule | What it finds | Why it matters | Kind | `recommended` | `strict` |
+| Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
-| [non-exhaustive-switch](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/unions/non-exhaustive-switch.md) | a `switch` over a union that misses a case, or whose `default` handles a case nobody allowed | Every `switch` over a union handles every case: a `switch` without a `default` lists them all, and a `default` handles only the cases it allows, so a case added later is reported where it is not handled. | Core | error | error |
+| [non-exhaustive-switch](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/unions/non-exhaustive-switch.md) | a `switch` over a union that misses a case; with `conventions: true`, also a `default` that handles a case nobody allowed | A `switch` over a union without a `default` lists every case, so a case added later is reported where it is not handled. | Core | error | error |
 | [ambiguous-discriminant](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/unions/ambiguous-discriminant.md) | a tag like `kind` that is `string` in one member, so a test on it does not pick a member | A tag like `kind` tells the members of a union apart only when every member gives it a literal; a member where it is `string` makes every test on it ambiguous. | Coverage | info | error |
 
 **Core** rules are on in every preset. **Coverage** rules point at code whose types do not say
 enough for stateward to check it; they are info under `recommended` and errors under `strict`.
-**Add-on** rules stay off until you list their add-on in `addons`; the table shows their severity
-once it is listed. A rule marked (guess) judges from patterns in the code, not only from types, so
+**Convention** rules check a team convention, not a fact about the code: they stay off until the
+config sets `conventions: true` or names the rule under `rules`; a convention rule that reads only what the project states is on, and silent until the project states something. **Add-on** rules stay off until
+you list their add-on in `addons`. The table shows the severity of both once they are on. A rule marked (heuristic) judges from patterns in the code, not only from types, so
 it can be wrong and is never an error unless you make it one.
 
 Each rule's page shows an example with what stateward prints for it, the fix, why it matters, what it misses, and its options. The pack's page: [docs/packs/unions.md](https://github.com/khoing1111/ts-stateward/blob/main/docs/packs/unions.md). Every pack's rules: [the rules index](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/README.md).

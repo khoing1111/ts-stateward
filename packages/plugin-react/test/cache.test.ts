@@ -41,7 +41,8 @@ describe("react: cached summaries across files", () => {
       // A caller stops depending on `onSave`: only its own finding goes.
       new Map([[file("CartPage.tsx"), page.replace("}, [onSave]);", "}, []);")]]),
       new Map(),
-      // The project turns the React Compiler on: everything goes silent.
+      // A dependency on the React Compiler's runtime says nothing: only the config's
+      // `reactCompiler` says the compiler builds the files.
       new Map([
         [
           file("package.json"),
@@ -61,7 +62,7 @@ describe("react: cached summaries across files", () => {
     expect(count(0, "react/dependency-changes-every-render")).toBe(14);
     expect(count(1, "react/dependency-changes-every-render")).toBe(11);
     expect(count(3, "react/dependency-changes-every-render")).toBe(13);
-    expect(results[5]?.findings).toEqual([]);
+    expect(results[5]).toEqual(results[0]);
     expect(results[2]).toEqual(results[0]);
     expect(results[4]).toEqual(results[0]);
     expect(results[6]).toEqual(results[0]);

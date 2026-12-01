@@ -223,6 +223,10 @@ describe("async/pending-state-stuck-on-failure: a promise the facts say never re
 
   it("does not count an `await` of it as a way out, and counts any other", () => {
     expect(messages({ queue: { drained: { neverRejects: true } } })).toEqual([]);
-    expect(messages({})).toEqual(["`draining` stays `true` when `drained()` fails"]);
+    // The ref beside it is not stated: with no facts line, whether `drained()` rejects is not known.
+    expect(messages({})).toEqual([
+      "not checked: whether `current` stays `true` when `drained()` fails: no `facts` line says whether the package function it calls can reject",
+      "`draining` stays `true` when `drained()` fails",
+    ]);
   });
 });

@@ -10,14 +10,17 @@ export function fixture(name: string): string {
   return fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 }
 
-/** The findings of the pack over a fixture project, each already held to the message standard. */
+/**
+ * The findings of the pack over a fixture project, each already held to the message standard,
+ * with the convention rules on (`conventions: true`).
+ */
 export function check(
   dir: string,
   rules: Record<string, RuleConfig> = {},
   plugins: readonly Plugin[] = [react()],
   addons: readonly string[] = [],
 ): readonly Finding[] {
-  const { findings } = checkFixture(dir, plugins, rules, addons);
+  const { findings } = checkFixture(dir, plugins, rules, addons, true);
   expectMessageStandard(findings);
   return findings;
 }
@@ -114,4 +117,13 @@ export function exampleBlocks(hint: string): string[][] {
     } else open = false;
   }
   return blocks;
+}
+
+/**
+ * A render-stability hint as the rule gives it: the way to fix, then the React Compiler's way
+ * (`reactCompiler: true`), as a list of ways.
+ */
+export function withCompiler(hint: string): string {
+  const way = "- or, if the React Compiler compiles this file, set `reactCompiler: true`";
+  return hint.startsWith("one of\n") ? `${hint}\n${way}` : `one of\n- ${hint}\n${way}`;
 }

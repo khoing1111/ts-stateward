@@ -28,7 +28,11 @@ stateward.config.ts ──▶ loadConfig ──▶ Config { tsconfig, include, e
 
 - **Plugins** are objects passed in the config (dependency injection): `{ name, rules, editor? }`.
   A rule is a file rule (looks at one file) or a project rule (a JSON summary per file, then one
-  check over all summaries). The editor contributions add hovers and semantic tokens.
+  check over all summaries). The editor contributions add hovers and semantic tokens. A plugin
+  may publish analyses (`analyses: { <name>: { summarize, solve } }`) that project rules of any
+  pack read by id (`reads: ["errors/throws"]`, `ctx.analyses`): the engine runs each once per
+  check when a rule that is on reads it, and reports the rule not checked when the publisher is
+  not loaded.
 - **Projects.** The configured tsconfig is followed through its `references` (a Vite or other
   solution-style tsconfig lists no files itself). Each project with files is its own program with
   its own options; a file in two projects is checked once. No files at all is an error, never a
@@ -107,7 +111,9 @@ stateward.config.ts ──▶ loadConfig ──▶ Config { tsconfig, include, e
 - **The result cache** (`cache.ts`). Per file and fingerprint, per rule key (rule id, code, meta,
   severity, options, add-ons): the findings and a project rule's summary (JSON text and hash),
   with what its rules read of other files (read ids and hashes). Per project rule: the hash of its summaries and the findings its check gave (early cut-off: the
-  check reruns only when a summary changed). Results with a failure are not kept.
+  check reruns only when a summary changed). Per analysis: the hash of its summaries and the
+  fingerprint of what it solved; a rule that reads it has that fingerprint in its inputs, so it
+  reruns only when the analysis changed. Results with a failure are not kept.
 - **Where it lives.** A checker keeps one in memory for its life (the language server's full pass
   reruns rules only on files whose fingerprint or reads changed). On disk it is one JSON file per project
   and implementation id in `node_modules/.cache/stateward/` (or `STATEWARD_CACHE_DIR`; capped by

@@ -59,7 +59,7 @@ describe(`${ID}: a default that handles cases it does not allow`, () => {
       expected("hidden.ts", "level", ["2", "3"]),
       expected("hidden.ts", "value", ["null"]),
       expected("hidden.ts", "value", ["undefined"]),
-      expected("hidden.ts", "status . kind", ['"idle"']),
+      expected("hidden.ts", "status.kind", ['"idle"']),
     ]);
   });
 
@@ -162,6 +162,13 @@ describe(`${ID}: the opt-out model`, () => {
     expect(shown(inDir("flagged", "rest-mismatch.ts"))).toEqual([
       expected("rest-mismatch.ts", "mode", ['"w"', '"x"']),
     ]);
+  });
+
+  it("reads a use TypeScript checks against a type holding only the cases not named as a proof; a wider type proves nothing", () => {
+    expect(shown(inDir("contextual"))).toEqual([expected("events.ts", "event.type", ['"cancel"'])]);
+    expect(inDir("contextual")[0]?.location.start).toBe(
+      readFileSync(fixture(`${RULE}/contextual/events.ts`), "utf8").lastIndexOf("default"),
+    );
   });
 
   it("reports the cases a partial allowance leaves out, and its fix adds them to it", () => {
@@ -497,5 +504,37 @@ describe(`${ID}: the tag of a union stated open`, () => {
     ]);
     // Only `noDefault` is reported: `withDefault` has the `default`, `plain` is not stated open.
     expect(inDir("open-tag")).toHaveLength(1);
+  });
+});
+
+describe(`${ID}: a \`default\` that handles cases is a team convention`, () => {
+  const kinds = (found: readonly Finding[]): string[] =>
+    found.flatMap((one) =>
+      one.kind === "problem" && (one.findingKind === "hidden" || one.findingKind === "many-hidden")
+        ? [one.findingKind]
+        : [],
+    );
+  const flagged = fixture(`${RULE}/flagged`);
+
+  it("is not reported until the config sets `conventions: true` or the option", () => {
+    expect(kinds(checkOnly(flagged, RULE, undefined, false))).toEqual([]);
+    const withConventions = kinds(checkOnly(flagged, RULE, undefined, true));
+    expect(withConventions.length).toBeGreaterThan(0);
+    expect(kinds(checkOnly(flagged, RULE, ["error", { hiddenCases: true }], false))).toEqual(
+      withConventions,
+    );
+    expect(kinds(checkOnly(flagged, RULE, ["error", { hiddenCases: false }], true))).toEqual([]);
+  });
+
+  it("still reports a switch without a `default` that misses a case", () => {
+    const missing = checkOnly(fixture(`${RULE}/no-default`), RULE, undefined, false);
+    expect(missing.some((one) => one.kind === "problem" && one.findingKind === "missing")).toBe(
+      true,
+    );
+  });
+
+  it("is always reported for a union stated open: no setting silences a stated guarantee", () => {
+    const found = checkOnly(fixture(`${RULE}/open-union-files`), RULE, undefined, false);
+    expect(kinds(found)).toEqual(["hidden"]);
   });
 });

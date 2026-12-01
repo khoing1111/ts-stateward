@@ -64,7 +64,7 @@ Some calls do not throw when they fail: they resolve to data or an error. An RTK
 
 ## When it says “not checked”
 
-An `if` that tests the result in a way stateward cannot read (`if (result.error && isApiError(result.error))`) is listed as a place not checked. Test it in one of the ways below, then narrow further inside.
+An `if` that tests the result in a way stateward cannot read (`if (result.error && isApiError(result.error))`) is listed as a place not checked. Test it in one of the ways below, then narrow further inside. A test reads the names the result's type gives its parts: `error`, a trigger's `data`, a Result's `ok` or `success`, and the `isOk()` and `isErr()` methods. Another name (`isError`, `isSuccess`, `value`, a function such as `isFailure(result)`) says nothing by itself: list it in `failureNames` or `successNames`, and the test is read.
 
 ## What it does not catch
 
@@ -74,24 +74,36 @@ It looks at a call whose value is data or an error: a promise with an `unwrap()`
 - it is awaited as a statement inside a `try` after another call (an optimistic `setFolders(…)`), with more lines after it: when it fails, those lines run and the `catch` (the rollback) does not;
 - a trigger is awaited as a statement outside a `try`, with more lines after it (`await sendReply(x); setText("")`);
 - it is stored, then its data is read before it is checked;
-- it is stored, and its error is read in an `if` that does not `return` or `throw` (`"error" in result`, `result.error`, `!result.ok`, or an `error` or `isError` taken out of it), with more lines after that `if`.
+- it is stored, and its error is read in an `if` that does not `return` or `throw` (`"error" in result`, `result.error`, `!result.ok`, or an `error` taken out of it), with more lines after that `if`.
 
 It is silent on:
 
 - a Result dropped as a statement: that is `errors/result-ignored`;
 - lines after the call that only set back a pending state set before it (`setSaving(true)` … `setSaving(false)`): they run either way on purpose;
 - a `try` with another `await` or a `throw` in it: the `catch` may be there for that;
+- an `if` whose failure branch ends in a call declared to return `never` (`process.exit(1)`): the lines after it do not run;
 - a result passed on, returned, stored elsewhere, or checked in a callback;
 - a promise that rejects on failure (react-query's `mutateAsync`, `fetch`): it has no `unwrap()` that resolves to data or an error.
 
 ## Getting the best from it
 
-Code that says what it means is left alone: `void trigger(…)`, `.unwrap()`, a check (`"error" in result`, `if (result.error) return`, `isOk(result)`, `const { data, isError } = await dispatch(…); if (isError) throw …`) before the success path, an `if` with an `else` for the success path, and a component that reads the trigger's own `isError` or `error` from its hook (`const [save, { isError }] = useSaveMutation()`).
+Code that says what it means is left alone: `void trigger(…)`, `.unwrap()`, a check (`"error" in result`, `if (result.error) return`, `result.isErr()`, `const { data, error } = await dispatch(…); if (error) throw …`) before the success path, an `if` with an `else` for the success path, and a component that reads the trigger's own `error` from its hook (`const [save, { error }] = useSaveMutation()`), or a name `failureNames` lists (`isError`).
 
 ## Turn it on or off
 
+It is off by default because 0% of its findings on real projects were right (0 of 5 checked), under the 86% a rule needs to be on by default.
+
 ```ts
-rules: { "errors/result-unchecked": "off" } // or "error"
+addons: ["errors/result-unchecked"]
+rules: { "errors/result-unchecked": "error" } // on, as an error
+rules: { "errors/result-unchecked": ["warning", { failureNames: ["isError"], successNames: ["isSuccess"] }] } // RTK Query's state flags
 ```
 
-Core rule: warning under `recommended` and `strict`. It judges from patterns in the code, not only from types, so it can be wrong: it is never an error unless you make it one. Group: `errors/callers`.
+Options, set as `rules: { "errors/result-unchecked": ["warning", { … }] }`:
+
+| Option | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `failureNames` | list of strings | `[]` | Names (or globs like isErr*) that are true when the call failed, besides the result's own `error`: a property of the result (`isError`), or a function called with it (`isFailure(result)`). Its type does not say what such a name means. |
+| `successNames` | list of strings | `[]` | Names (or globs) that are true when the call worked, besides the result's own `data`, `ok` and `success`: a property of the result (`isSuccess`, `value`), or a function called with it (`isOk(result)`). |
+
+Add-on rule, off until you list `errors/result-unchecked` in `addons`; then warning under `recommended` and `strict`. It judges from patterns in the code, not only from types, so it can be wrong: it is never an error unless you make it one. Group: `errors/callers`.

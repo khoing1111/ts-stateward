@@ -24,23 +24,25 @@ A mistake in the file stops `stateward` with a message that names the key and sa
 
 ## Every key
 
-| Key         | Default                                      | What it does                                      |
-| ----------- | -------------------------------------------- | ------------------------------------------------- |
-| `plugins`   | none                                         | the packs and your own rules (required)           |
-| `preset`    | none: no rule is on                          | turns on the packs' rules, at a strictness level  |
-| `addons`    | `[]`                                         | extra rule sets a pack offers by name             |
-| `rules`     | from the preset                              | one rule's severity and options                   |
-| `groups`    | from the preset                              | a severity for all rules of a group               |
-| `unknowns`  | `"info"`                                     | how places stateward could not check are reported |
-| `overrides` | `[]`                                         | other settings for some folders or files          |
-| `extends`   | `[]`                                         | shared configs to start from                      |
-| `tsconfig`  | `"tsconfig.json"`                            | the TypeScript projects to check                  |
-| `include`   | `**/*.ts`, `**/*.tsx`                        | files to check                                    |
-| `exclude`   | tests, test helpers, stories, `node_modules` | files to skip                                     |
-| `ignores`   | reason required, unused ignore a warning     | how strict `stateward-ignore` comments are        |
-| `rollout`   | `false`                                      | run only the rules `stateward next` turned on     |
-| `facts`     | `{}`                                         | what library functions throw, reject and return   |
-| `maxMemory` | 4096, or 3/4 of the machine's memory         | the memory (MB) the command may use               |
+| Key           | Default                                      | What it does                                      |
+| ------------- | -------------------------------------------- | ------------------------------------------------- |
+| `plugins`     | none                                         | the packs and your own rules (required)           |
+| `preset`      | none: no rule is on                          | turns on the packs' rules, at a strictness level  |
+| `addons`      | `[]`                                         | extra rule sets a pack offers by name             |
+| `conventions` | `false`                                      | turns on the checks of team conventions           |
+| `rules`       | from the preset                              | one rule's severity and options                   |
+| `groups`      | from the preset                              | a severity for all rules of a group               |
+| `unknowns`    | `"info"`                                     | how places stateward could not check are reported |
+| `overrides`   | `[]`                                         | other settings for some folders or files          |
+| `extends`     | `[]`                                         | shared configs to start from                      |
+| `tsconfig`    | `"tsconfig.json"`                            | the TypeScript projects to check                  |
+| `include`     | `**/*.ts`, `**/*.tsx`                        | files to check                                    |
+| `exclude`     | tests, test helpers, stories, `node_modules` | files to skip                                     |
+| `platform`    | `[]`                                         | runtime type packages to read as the platform     |
+| `ignores`     | reason required, unused ignore a warning     | how strict `stateward-ignore` comments are        |
+| `rollout`     | `false`                                      | run only the rules `stateward next` turned on     |
+| `facts`       | `{}`                                         | what library functions and classes do             |
+| `maxMemory`   | 4096, or 3/4 of the machine's memory         | the memory (MB) the command may use               |
 
 ### plugins
 
@@ -73,11 +75,41 @@ preset: "strict",
 Rules a pack keeps off unless they are listed here, named `<pack>/<add-on>`. The rule's page names its add-on.
 An add-on is either a guess that is right too rarely to be on by default, or a check that fits only
 some apps. An unknown name stops the run and lists the valid ones. Version 1.1 removed three add-ons
-([upgrading.md](upgrading.md#from-10-to-11)).
+([upgrading.md](upgrading.md#from-10-to-11)). A name a later release removed (`errors/narrow-try`)
+is skipped, with a warning that says to delete it; so is a rule a release removed
+(`ownership/resource-not-released`).
 
 ```ts
 addons: ["react/effect-race"],
 ```
+
+### conventions
+
+`true` turns on the checks of team conventions in every loaded pack. A convention check reports
+what a team may require, not a fact about the code: a
+stable key on a list that changes order. No preset turns them on.
+
+```ts
+conventions: true,
+```
+
+It turns on two things:
+
+- every convention rule, named `<pack>/convention/<rule>`, at its own severity. The rule tables
+  mark them "Convention", such as [react/convention/index-key-on-reordered-list](../rules/react/convention/index-key-on-reordered-list.md);
+- every option a rule page marks as a team convention, such as `hiddenCases` of
+  [unions/non-exhaustive-switch](../rules/unions/non-exhaustive-switch.md): a `default` that handles
+  cases no `case` names.
+
+A convention rule that reads only what the project states, such as
+[nestjs/convention/unauthenticated-route](../rules/nestjs/convention/unauthenticated-route.md), needs
+no switch: it is on, and reports nothing until the project states what it checks.
+
+Without it, a convention rule is still turned on alone by its id under `rules`
+(`"react/convention/index-key-on-reordered-list": "error"`), and an option by its value. A group's
+severity does not turn on a convention rule unless `conventions` is `true`. The ids these rules had
+before (`react/index-key-on-reordered-list`) still work in the
+config, ignore comments and the baseline, with a warning that names the new id.
 
 ### rules
 
@@ -148,7 +180,7 @@ Configs merge in order, and the local file wins:
 - A severity alone keeps the shared options: `["error", { maxHidden: 10 }]` there and `"warning"`
   here give `["warning", { maxHidden: 10 }]`. Options replace the shared options object whole.
 - The shared `overrides` come first, so yours win. Their globs are read from your config's folder.
-- `tsconfig`, `include`, `exclude`, `preset` and `rollout` take the last value set.
+- `tsconfig`, `include`, `exclude`, `platform`, `preset` and `rollout` take the last value set.
 
 ### tsconfig
 
@@ -162,15 +194,45 @@ tsconfig: ["packages/*/tsconfig.json", "apps/web/tsconfig.json"],
 ### include and exclude
 
 Which files of those projects to check, and which to skip. What the tsconfig excludes is skipped
-too. The default `exclude` skips `**/*.test.*`, `**/*.spec.*`, `**/*.testing.*`, `**/*.stories.*`,
-`**/*.story.*`, `**/__tests__/**`, `**/__scenarios__/**`, `**/__fixtures__/**`, `**/__mocks__/**`
-and `**/node_modules/**`.
+too. The default `exclude` skips `**/*.test.*`, `**/*.spec.*`, `**/*.e2e-spec.*`,
+`**/*.integration-spec.*`, `**/*.testing.*`, `**/*.stories.*`, `**/*.story.*`, `**/__tests__/**`,
+`**/e2e/**`, `**/__scenarios__/**`, `**/__fixtures__/**`, `**/__mocks__/**` and
+`**/node_modules/**`. A pack can add test files its library names in its own way, while the config
+loads it; none of the packs does yet.
 
-Setting `exclude` replaces that list. Keep it with `defaults.exclude` (`defaults.include` too):
+The test files your test runner names are skipped too. stateward reads them from the config of
+each tsconfig's folder and the stateward config's folder: Jest's `testMatch` and `testRegex` (in
+`jest.config.*` or the `jest` key of `package.json`) and Vitest's `test.include` (in
+`vitest.config.*` or `vite.config.*`). A `package.json` script that runs `jest` or `vitest` (also
+through `yarn`, `npx` or `pnpm exec`) with `--config <file>` or `-c <file>` names one more config,
+relative to the folder of that `package.json`: `"test:db": "jest --config ./test/jest-db.json"`.
+A config file that is code is read where its values are written as literals, or `const` names
+holding them. When it computes them, its tests are checked as code, and `stateward coverage` says
+"test files not read from `jest.config.ts`"; add their pattern to `exclude`. A script's config that
+is missing, or written with a shell variable, is named the same way.
+
+Setting `exclude` replaces the list. Keep it with `defaults.exclude` (`defaults.include` too), and
+the packs' patterns and the test runner's files are still skipped:
 
 ```ts
 exclude: [...defaults.exclude, "src/generated/**"],
 ```
+
+A list without every entry of `defaults.exclude` is the whole list: no pack adds to it.
+
+### platform
+
+The packages whose types are the runtime itself, besides TypeScript's own lib and Node's types
+(`@types/node`), which are always the platform. What they declare is read as the platform's own:
+`setTimeout` or `Promise` from them runs the function it is given, as Node's does, and a rule that
+trusts the platform's functions trusts theirs. Add the types of another runtime:
+
+```ts
+platform: ["bun-types"], // or "@cloudflare/workers-types", "@types/deno"
+```
+
+A global that a package outside `platform` declares (a `setInterval` in its `declare global`) is not
+the platform's: a timer rule shows the call as "not checked" and names the package to add.
 
 ### ignores
 
@@ -217,25 +279,212 @@ maxMemory: 6144,
 
 ### facts
 
-What a library function throws or rejects with, when the package does not say. The errors pack uses
-it to tell whether a `catch` is complete; `stateward deps` lists the calls still unknown.
+What a library function throws or rejects with, and the other behaviours below. A package is known
+by its types, the packs' model of it and your `facts`; its code and its doc comments are not read.
+The errors pack uses `facts` to tell whether a `catch` is complete; `stateward deps` lists the calls
+still unknown.
 
 ```ts
 facts: { axios: { get: { throws: ["AxiosError"] } } },
 ```
 
-Each function (by its path in the package's types, `Observable.subscribe`, or its own name) takes:
+Each key is a name as you would write it from the module: an export (`get`, `default`), then its
+members (`Observable.subscribe`, `Repository.find`). The type checker resolves the module as your
+project's imports of it resolve, to every file they reach (a package with `index.d.ts` and
+`index.d.cts` gives both), and the name to a declaration; a module whose value is itself a function
+(`export =`) is named by `default`; a call that resolves to the
+same declaration has the line, whatever name or import form it is made through. So
+`"path": { join: … }` and `"node:path": { join: … }` name the same function, and so does a
+module path of a package that re-exports it (`"@acme/nest-kit/lib/catch/axios-error.catch"`).
+Each takes:
 
 | Fact | Says | Read by |
 | --- | --- | --- |
-| `throws: ["AxiosError"]` | the classes the call throws | the errors pack |
-| `rejects: ["AxiosError"]` | the classes its promise rejects with; `[]`: it never fails | the errors and async packs |
-| `returns: "release"` or `returns: { release: "unsubscribe" }` | what it returns must be released: call it, or call that method | `ownership/resource-not-released`, `react/effect-missing-cleanup` |
-| `neverRejects: true` | its promise only resolves, for a function or a promise property (`cacheEntryRemoved`) | `ownership/resource-not-released`, `async/pending-state-stuck-on-failure` |
+| `throws: ["AxiosError"]` | the classes the call throws synchronously, before it returns | the errors pack |
+| `rejects: ["AxiosError"]` | the classes the promise it returns rejects with; `[]`: it never fails | the errors and async packs |
+| `returns: "release"` or `returns: { release: "unsubscribe" }` | what it returns must be released: call it, or call that method | `react/effect-missing-cleanup` |
+| `neverRejects: true` | its promise only resolves, for a function or a promise property | `async/pending-state-stuck-on-failure` |
+| `cleanup: { argument: 0 }` | the function given as that argument runs, and what it returns is called later as its cleanup (React's `useEffect`) | `react/effect-missing-cleanup` |
+| `catches: ["package:axios#AxiosError"]` | for a NestJS exception filter class of the package: the error classes it catches; `["*"]`: every error | `nestjs/error-becomes-500` |
+| `authenticates: true` | for a NestJS guard of the package, `AuthGuard` of `@nestjs/passport` included: whether it authenticates the request (`false`: it does not). The only way a guard of a package counts | `nestjs/convention/unauthenticated-route` and the NestJS guarantees |
+| `external: true` | the value comes from outside the program: the result of the function, or the property's value (`AxiosResponse.data`) | `node/external-data-not-validated` |
+| `extends: "TypeORMError"` | for an error class of the package: the class it extends, as the package exports it or a platform error (`Error`), so its parents can be followed. Needed only when the package's declarations do not say it: a class the package root exports is followed through its `.d.ts` | the errors pack, `nestjs/error-becomes-500` |
+| `inheritedFacts: false` | for a class of the package: a method it inherits does not do what the facts of the declaring class say, so a call on it, or on a class that extends it, reads only its own lines (`MongoRepository.save`) | the errors pack |
+
+`throws` and `rejects` are strict. A call whose value is a promise is settled by `rejects`, and any
+other call by `throws`; a line of the other kind leaves the call not stated. A `rejects` line for a
+function whose every declared signature returns a type that cannot be a promise (not a type
+parameter, `any` or `unknown`) is a warning that says to use `throws`; a `throws` line is never
+one, since a function can throw before it returns. A line for a whole class applies each kind only
+to the methods it fits, so a class with both kinds of methods takes both:
+`"Repository.*": { throws: [], rejects: ["QueryFailedError"] }`.
+
+A key names one function, a whole class, or a whole package:
+
+| Key | Applies to |
+| --- | --- |
+| `"Repository.find"` | that function or property |
+| `"Repository.*"` | every method and property of the class; one it inherits, when it is called on a value of the class |
+| `"*"` | every function the module exports, and the methods its own package declares on the classes it exports |
+
+```ts
+facts: {
+  typeorm: {
+    "@versions": "0.3.17",
+    "Repository.*": { rejects: ["QueryFailedError"] },
+    "Repository.create": { throws: [] },
+  },
+},
+```
+
+The most specific line wins: a function's line, then its class's, then its package's. The line
+that wins replaces the others whole; they are not merged. Above, `create` throws nothing, and every
+other method of `Repository` rejects with `QueryFailedError`. A class line states an inherited
+method only on a value of that class or a subclass: `"MongoRepository.*"` states `find` called on a
+`MongoRepository`, and leaves `find` called on a plain `Repository` to `Repository`'s lines. A
+package line never states a method its classes inherit from another package (`on` of a class
+that extends `EventEmitter`); name it with a key of its own (`"Wrap.on"`).
+`catches`, `authenticates`, `extends` and `inheritedFacts` state what one class does, so a
+`"*"` or `"Class.*"` key cannot hold them, and the config error says so. A `"Class.*"` whose class
+the module does not have is a warning with the closest name it has.
+
+A NestJS class is named by its exported name, under its package:
+
+```ts
+facts: {
+  "@acme/nest-kit": {
+    AxiosErrorExceptionFilter: { catches: ["package:axios#AxiosError"] },
+    JwtGuard: { authenticates: true },
+  },
+},
+```
+
+`catches` names classes as `errors/throws` does: `package:<package>#<Class>`, or a bare name, which
+is a class of the same package or a platform error (`Error`, `TypeError`). An unknown fact or a
+value of the wrong type is a config error that names the entry and its line in the config file.
+
+`check`, `deps` and `coverage` resolve each line in the project's types. A name its module does
+not have is a warning with the closest name it has: "`ioredis` has no function `Redis.hget`; did
+you mean `RedisCommander.hget`?". A member's own name alone is not a name from the module
+(`hget` is `RedisCommander.hget`), and neither is a name only another module of the package
+exports. A module the project's types do not load (not installed, or not imported by any file)
+makes its lines "not checked: … the project's types do not load `<module>`".
+
+A "not checked" hint for a package call gives the line to add, named as the file imports the
+function: pasted into `facts` as it is, it applies to that call and every other call of the same
+function. A deep import keeps its path (`"@acme/kit/lib/audit"`). A project file that re-exports a
+package is followed to the package. A global (`Buffer`) is named from a module of its package that
+exports it. The line states `rejects` for a function that returns a promise and `throws` for any
+other function or a constructor. A call no module names gets no line, and the hint says why: no name from the
+module the call is imported from reaches its declaration, or, for a global, no module of its
+package names it. A call through a value typed `any` (an untyped `require`) gets a hint to import
+the module with `import`, so its types load.
+
+#### Writing the lines
+
+stateward does not choose what a package throws; you state it. Three ways write the line for you,
+each with `"@versions"` set to the version the project runs:
+
+- **In the editor**, a "not checked" finding about a package call offers two quick fixes: "state
+  that `Repository.save` rejects with nothing" writes `rejects: []`, and "state what
+  `Repository.save` rejects with…" writes `rejects: ["ErrorClass"]` for you to replace. "Fix all"
+  never applies them.
+- **`stateward check --fix`** in a terminal lists the same choices, numbered, and writes the ones
+  you type. Without a terminal, and with `--dry-run`, it writes none and says how many calls need a
+  line.
+- **`stateward coverage --facts`** lists every package function and class whose calls are not
+  checked for want of a line, the ones that decide the most findings first, and ends with a block
+  to paste. Each call a finding depends on counts, not only the one its message names. Calls no
+  module names are listed in their own section, with the reason, and get no line. `--format json`
+  gives the same data.
+
+The line goes into the config's `facts`, which is created if needed. A config whose `facts` is
+computed (a spread, a function call, a value imported from elsewhere) gets no quick fix: the hint
+still gives the line to add by hand. A line that still names `ErrorClass` is a config warning until
+you replace it with a class, or with `[]` when the call throws none.
+
+On a NestJS project with TypeORM 0.3.17 and no `facts`, `stateward coverage --facts` prints:
+
+```text
+Package calls not checked for want of a `facts` line, by the findings each line decides:
+
+typeorm 0.3.17: 6 findings not checked
+  Repository.*  6
+    Repository.delete  2
+    Repository.findBy  1
+    Repository.findOneBy  1
+    Repository.findOneByOrFail  1
+    Repository.remove  1
+    Repository.save  1
+  ILike  1
+  In  1
+  Not  1
+
+Paste into the config's `facts`, then replace each `ErrorClass` with the class the call throws, or the list with `[]` when it throws none:
+
+facts: {
+  "typeorm": {
+    "@versions": "0.3.17",
+    "Repository.*": { rejects: ["ErrorClass"] }, // the class it rejects with, or []: none; decides 6
+    ILike: { throws: ["ErrorClass"] }, // the class it throws, or []: none; decides 1
+    In: { throws: ["ErrorClass"] }, // the class it throws, or []: none; decides 1
+    Not: { throws: ["ErrorClass"] }, // the class it throws, or []: none; decides 1
+  },
+},
+```
+
+`Repository.*` covers the six methods the routes call, so one line decides six findings. Replace
+`["ErrorClass"]` with what you know of each: for example `rejects: ["QueryFailedError"]` for
+`Repository.*`, a function line such as `"Repository.findOneByOrFail": { rejects:
+["QueryFailedError", "EntityNotFoundError"] }` where one method differs (it replaces the class's line
+for that method), and `throws: []` for `ILike`, `In` and `Not`, which build query options.
 
 An `await` of a promise stated `neverRejects` is not a way out of the function: a release or a
-reset after it runs. stateward ships `neverRejects` for RTK Query's `cacheEntryRemoved`
-(`@reduxjs/toolkit`); a config line for the same name wins.
+reset after it runs. stateward ships no `neverRejects` line: RTK Query 2.5 does not export the
+type that declares `cacheEntryRemoved`, and a key names only what a module exports.
+
+The packs ship facts for the libraries they know, in the same shape; a config line for the same
+function wins. The React pack says React's hooks throw nothing (`throws: []`; `use()` is left out)
+and that `useEffect`, `useLayoutEffect` and `useInsertionEffect` call the cleanup their function
+returns (`cleanup`), and what Firebase `onSnapshot`, RxJS `Observable.subscribe`, Redux and zustand
+`subscribe` return (`returns`). Without the React pack, the errors pack reads a hook as a package call it
+cannot see ("unknown"), and a release only in an effect's cleanup is "not checked".
+
+Beyond these lines, the NestJS pack knows its libraries in two ways. A behaviour taken from a
+documentation page (what `ParseIntPipe` gives, that Passport's guard sets `request.user`) carries
+the range of versions whose documentation states it; a project outside the range gets "not
+checked". The names of a package's exports (`@Get`, `@Param`, `ValidationPipe`) are matched by
+their declaration in the package's types, which are their own contract for each version, so they
+carry no range.
+
+No pack ships what TypeORM's methods throw or reject with. A project states the ones it relies
+on, for the TypeORM version it checked them on; the "not checked" hint of a TypeORM call gives
+the line to add:
+
+```ts
+facts: {
+  typeorm: {
+    "@versions": "0.3.17",
+    "Repository.save": { rejects: ["QueryFailedError"] },
+    "Repository.findOneByOrFail": { rejects: ["QueryFailedError", "EntityNotFoundError"] },
+  },
+},
+```
+
+`"@versions"` is the semver range of the package's versions the lines were stated for
+(`"0.3.17"`, `"^3.2.0"`, `">=0.3.17 <=1.1.2"`). In a project that runs a version outside it, or
+whose version is not known, the package's lines are not applied: a call they name is "not
+checked: the facts stated for `typeorm` are for `0.3.17`; the project has `0.3.20`", and `check`
+warns once: "the facts stated for `typeorm` are for `0.3.17`; the project has `0.3.20`; they are
+not applied". An installed copy that package.json does not ask for makes the version not known:
+"the installed copy of typeorm (0.3.20) is not the version package.json asks for (0.3.17), so the
+project's version is not known". The version is read from the installed copy, else the lockfile, else the range in
+package.json. Lines without `"@versions"` apply to every version. Every rule that reads `facts`
+says "not checked" for a call a left-out line names, then reads it as it would with no line.
+
+A pack's shipped lines can carry the versions they were verified on in the same way
+(`Plugin.factsVerified`); a project that runs another version gets "not checked: stateward's facts
+for `<package>` were verified on …" and states the facts in its own config.
 
 ## Monorepos
 

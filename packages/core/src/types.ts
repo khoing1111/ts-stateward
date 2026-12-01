@@ -135,6 +135,10 @@ export type Finding =
        * checked" at this place, whatever `shown` says.
        */
       guarantees?: readonly string[];
+      /** The `facts` lines that would decide it, each a package call no line states. */
+      needs?: readonly FactNeed[];
+      /** The package calls that decide it and that no `facts` key can name, with why. */
+      unnamed?: readonly UnnamedFact[];
     }
   /** A rule threw: the check is incomplete, so it fails CI. */
   | { kind: "failure"; ruleId: string; message: string; hint: string; location: Location };
@@ -144,11 +148,28 @@ export type Json =
 
 /**
  * Where a rule sits in its pack: `core` carries the guarantee, `coverage` finds
- * code outside the pack's standard, `addon` is opt-in by name.
+ * code outside the pack's standard, `convention` checks a team convention rather than a fact
+ * about the code (off in every preset; on with the config's `conventions: true` or by its id),
+ * `addon` is opt-in by name.
  */
 export type RuleTier = (typeof RULE_TIERS)[number];
 
-export type BooleanOption = { kind: "boolean"; default: boolean; description: string };
+export type BooleanOption = {
+  kind: "boolean";
+  default: boolean;
+  description: string;
+  /**
+   * The option turns on a check of a team convention rather than a fact about the code: it is
+   * true when the config sets `conventions: true` and does not set the option itself. Only on an
+   * option whose `default` is false.
+   */
+  convention?: true;
+  /**
+   * Set by stateward from the config, never by it (`asked`: the config names the rule): it is
+   * not documented, and a config that sets it gets an error.
+   */
+  internal?: true;
+};
 export type NumberOption = {
   kind: "number";
   default: number;
@@ -236,12 +257,25 @@ export type RuleInfo<S extends OptionSpecs = OptionSpecs, G extends string = str
   /** The add-on this rule belongs to (kebab-case); present exactly when `tier` is "addon". */
   addon?: string;
   /**
+   * Only for tier `addon`: the rule was on by default until release `since`, and was made an
+   * add-on because too few of its findings were right on real projects. Its page says so
+   * (`offByDefaultText`), and a config that turns it on in `rules` gets a note with the same
+   * figure.
+   */
+  offByDefault?: OffByDefault;
+  /**
    * Add-ons (kebab-case) that widen what this core or coverage rule checks. The rule reads which
    * are on from `FileContext.addons`; they count as add-ons of the plugin, so a config may list them.
    */
   widenedBy?: readonly string[];
   /** A guess, never an error: its severity is capped at "warning" unless the config sets it. */
   heuristic?: true;
+  /**
+   * Only for tier `convention`: the convention is the project's to state, and the rule reads only
+   * what the project states, so it reports nothing until the project states something. It is on
+   * like a core rule, without `conventions: true`; the config can still turn it off by its id.
+   */
+  whenStated?: true;
   /**
    * The rule reads JSDoc in TypeScript files (`@throws`). Files are parsed as tsc parses them,
    * without the JSDoc of TypeScript files, unless a rule that is on asks for it: parsing it costs
@@ -293,6 +327,14 @@ export type RuleInfo<S extends OptionSpecs = OptionSpecs, G extends string = str
   proves?: RuleProves;
 };
 
+/** Why a rule is off by default: the release that made it so, and its findings checked on real projects. */
+export type OffByDefault = {
+  /** The release that made it off by default: `"1.3"`. */
+  readonly since: string;
+  readonly right: number;
+  readonly checked: number;
+};
+
 /** A library a rule reads by its types: its name as people say it, and the modules that give them. */
 export type LibraryTypes = {
   /** As people say it: "React". */
@@ -311,6 +353,9 @@ export type RuleMeta<S extends OptionSpecs = OptionSpecs, G extends string = str
 
 /** One member of a finite literal union; `label` is how TypeScript prints it, e.g. `Color.Red`. */
 export type Literal = { value: string | number | boolean | null | undefined; label: string };
+
+/** A type that is one of TypeScript's own, read from the type's flags (`TypeQueries.builtinTypeOf`). */
+export type BuiltinType = "any" | "unknown" | "never" | "void" | "undefined" | "null";
 
 /**
  * A test that narrows a reference by the kind of value it holds rather than by a literal:
@@ -437,7 +482,7 @@ export type RuleProves = {
   /** Traits a value, property or parameter states by its written type (`Owned<T>`). */
   readonly traits?: readonly string[];
   /**
-   * Traits a function states by its written return type (`(): Release<…>`, or a promise of one): the
+   * Traits a function states by its written return type (`(): Marker<…>`, or a promise of one): the
    * function is the stated declaration, and each call a reference to it.
    */
   readonly returns?: readonly string[];
@@ -479,7 +524,7 @@ export type StatedReference = {
   readonly declaration: string;
   /** The declaration as a symbol: `declarationOf` finds it. */
   readonly symbol: SymbolRef;
-  /** The declaration's name, and its marker type as written (`Release`). */
+  /** The declaration's name, and its marker type as written (`Owned`). */
   readonly name: string;
   readonly marker: string;
   /** The trait the reference is listed for: one entry per trait the declaration states. */
@@ -567,6 +612,42 @@ export type TypeQueries = {
    */
   packageOf(file: string): string | undefined;
   /**
+   * What a `facts` key names (0041): `module` resolved as an import of it from the project would
+   * (`node:path`, `typeorm`, `@acme/kit/lib/x`), then the dotted `name` through its exports and
+   * their members (`Repository.find`), to the declarations of the symbol it reaches. Two keys
+   * that resolve to one symbol name the same declarations, however the module's types are
+   * written.
+   */
+  factTarget(module: string, name: string): FactTarget;
+  /**
+   * The names `factTarget` resolves in `module` up to two levels deep (`join`, `Repository.find`),
+   * shortest first: what a "did you mean" chooses from.
+   */
+  factNames(module: string): readonly string[];
+  /**
+   * `factTarget` in reverse: the shortest name in `module` that resolves to `declaration`, so a
+   * hint's `facts` line names what the call calls. The names tried are the last parts of the
+   * declaration's own path in its types (`join`, then `PlatformPath.join`), then `default`, each
+   * resolved forward; undefined when none resolves to it.
+   */
+  factNameOf(module: string, declaration: ts.Node): string | undefined;
+  /**
+   * The module a `facts` key for `declaration`, a declaration outside the project, is written
+   * from, and its name there (`factNameOf`), as `reference` reaches it: the module the project
+   * imports it from, as written (a deep path stays deep), followed through the project's own
+   * re-exports and aliases to the first module outside the project; else a module the project's
+   * files import, the module or package that declares it, or a module of its package the program
+   * loads (a global such as `Buffer`, named from a module that exports it). `platform`: the
+   * module's types are the platform's. `unnamed` when no such module names it.
+   */
+  factModuleOf(declaration: ts.Node, reference: ts.Node): FactModule;
+  /**
+   * The class a module of a package exports under `name` (`QueryFailedError` of `typeorm`), as
+   * the project would import it: its declaration, from the package's types. Undefined when the
+   * module's types are not in the program or export no class by that name.
+   */
+  exportedClassOf(module: string, name: string): { file: string; node: ts.Node } | undefined;
+  /**
    * The finite literal union of the node's type (a type parameter is widened to its constraint),
    * sorted by label so the order does not depend on what TypeScript checked earlier.
    */
@@ -591,6 +672,8 @@ export type TypeQueries = {
   canBeUndefined(node: ts.Node): boolean;
   /** Whether the type of an expression includes `null`; `any` and `unknown` count as yes. */
   canBeNull(node: ts.Node): boolean;
+  /** Whether the type of an expression includes `false` (`boolean` does); `any` and `unknown` count as yes. */
+  canBeFalse(node: ts.Node): boolean;
 
   /**
    * Whether `propertyName` discriminates the type of the object expression (a type parameter
@@ -633,6 +716,13 @@ export type TypeQueries = {
    */
   expectsPromiseReturn(node: ts.Expression): boolean;
   /**
+   * Whether the type the surrounding code expects for an expression is a function that may return
+   * a function: some call signature's return type has a callable member (`() => void | Destructor`,
+   * as an effect callback is typed). What such a function returns may be called later, as a
+   * cleanup, by code stateward does not read. False when nothing gives one.
+   */
+  expectsCallableReturn(node: ts.Expression): boolean;
+  /**
    * Whether argument `argumentIndex` of the call goes to a parameter that the called function's
    * declaration types as the `never` keyword. A rest parameter or a missing declaration is false.
    */
@@ -670,6 +760,13 @@ export type TypeQueries = {
    * with `contextual`, of the type the surrounding code expects for the expression. Undefined when
    * the type does not state the trait; `"not-finite"` when the property's type is not literals.
    */
+  /**
+   * The literal values of an optional marker property on the type of a node, sorted: `"startsAt"`
+   * and `"endsAt"` for `LocalTimestamp<"startsAt" | "endsAt">` declaring
+   * `readonly __localTimestamp?: K`. Undefined when no member of the type has the property as an
+   * optional property; `"not-finite"` when its type is not literals.
+   */
+  markerValuesOf(node: ts.Node, property: string): readonly Literal[] | "not-finite" | undefined;
   guaranteeValuesOf(
     target: ts.Node | SymbolRef,
     name: string,
@@ -811,6 +908,19 @@ export type TypeQueries = {
    */
   isAssignableWithoutNullish(from: ts.Node, to: ts.Node): boolean;
   /**
+   * Whether a value of `output`, and `undefined` too when `orUndefined`, is assignable to the
+   * declared type of `target` (a declaration's name). `output` is a type node, read awaited (a
+   * `Promise<T>` gives `T`), or one of TypeScript's own types by name; `"array"` is an array of any
+   * items. A brand on the target (`string & { __brand: "Uuid" }`) counts as the type it brands:
+   * it adds no runtime value. Undefined when the type node is `any` or `unknown`, which states
+   * nothing.
+   */
+  valueAssignableTo(
+    output: ts.TypeNode | "string" | "number" | "boolean" | "array",
+    orUndefined: boolean,
+    target: ts.Node,
+  ): boolean | undefined;
+  /**
    * Whether argument `argumentIndex` of the call goes to a parameter through which the callee
    * cannot add, change or remove a key: `Readonly<Record<string, V>>`, a type with a `readonly`
    * index signature and no writable property, `ReadonlyMap`, `ReadonlySet` or `ReadonlyArray`
@@ -841,12 +951,43 @@ export type TypeQueries = {
    */
   isErrorType(node: ts.Node): boolean;
   /**
+   * Whether the type of an expression is `any`: written so, the value of an untyped `require`, or
+   * the error type. No type states what such a value is or what calling it does.
+   */
+  hasNoType(node: ts.Node): boolean;
+  /**
+   * Whether the type of an expression, or the type a type node names, is `any` or `unknown`
+   * (read from the type's flags, not its text): it states nothing about the value. Unlike
+   * `hasNoType`, `unknown` counts, and so does the error type.
+   */
+  isOpenType(node: ts.Node): boolean;
+  /**
+   * Which of TypeScript's own types the type of an expression, or the type a type node names, is,
+   * read from the type's flags, not its text (`type Nothing = void` is `void`); undefined for any
+   * other type, a union included. `"awaited"` reads what awaiting it gives (`Promise<void>` is
+   * `void`).
+   */
+  builtinTypeOf(node: ts.Node, read: "as-is" | "awaited"): BuiltinType | undefined;
+  /**
    * Whether the type of an expression is promise-like: awaiting it gives another type
    * (`Promise<T>`, a thenable, `Promise<T> | undefined`). `any` and `unknown` are false.
    */
   isPromiseLike(node: ts.Node): boolean;
   /** As `isPromiseLike`, for what a function declaration, function expression, arrow or method returns (declared or inferred). */
   returnsPromiseLike(fn: ts.SignatureDeclaration): boolean;
+  /**
+   * Whether what a function declaration returns can be a promise: a promise-like type, `any`,
+   * `unknown`, a type parameter (`<T>(): T`), a type `Promise` is assignable to (`object`), or a
+   * union with such a member. False only for a type that cannot be one (`string`, `void`, a class
+   * without `then`).
+   */
+  mayReturnPromise(fn: ts.SignatureDeclaration): boolean;
+  /**
+   * Whether the type of an expression has a method `name` whose every call signature returns a
+   * promise-like type, as `isPromiseLike` reads it (`release(): Promise<void>`, and
+   * `Promise<void> | void`). False when it has no such method.
+   */
+  methodReturnsPromiseLike(node: ts.Node, name: string): boolean;
   /**
    * Whether the type of an expression surely has property `name` with a value: every member of
    * its type (a type parameter widened to its constraint) declares it, not optional, and its type
@@ -964,6 +1105,13 @@ export type TypeQueries = {
    */
   arrayElementsOf(node: ts.Node): "primitives" | "values" | undefined;
   /**
+   * For an expression whose type is the platform's array or a tuple (every member of a union):
+   * whether a value of it can have no element. True for `T[]`, `readonly T[]` and a tuple whose
+   * elements are all optional or rest (`[T?]`, `[...T[]]`); false when every member is a tuple
+   * with a required element (`[T, ...T[]]`). Undefined when the type is anything else.
+   */
+  arrayCanBeEmpty(node: ts.Node): boolean | undefined;
+  /**
    * Whether a property read, an element read or a destructured property runs no code and cannot
    * throw, as far as the declared types say: the member is declared a property (never an accessor)
    * of a class, an interface, an object type, a mapped type such as `Record`, an enum or a module
@@ -983,10 +1131,17 @@ export type TypeQueries = {
    */
   readMayRunAccessor(node: ts.PropertyAccessExpression): boolean;
   /**
-   * Whether a name is declared by the platform only: TypeScript's lib or Node's types, not the
-   * project or a package (`String`, `setTimeout`).
+   * Whether a name is declared by the platform only: TypeScript's lib, Node's types or a package
+   * the config's `platform` names, not the project or another package (`String`, `setTimeout`).
    */
   isPlatformName(node: ts.Node): boolean;
+  /**
+   * The packages outside the platform that declare a global name (`setInterval` in a
+   * `declare global` of a package's types), sorted; empty for a name the platform alone declares,
+   * an imported name, or one no package declares. A name some package declares is not the
+   * platform's (`isPlatformName`) until the config's `platform` lists that package.
+   */
+  globalPackagesOf(node: ts.Node): readonly string[];
   /**
    * Whether the type of the right side of `instanceof` is a class the test cannot run code of: a
    * constructor of the platform, or a class of the project with no static `Symbol.hasInstance`.
@@ -1034,7 +1189,7 @@ export type TypeQueries = {
    * an optional parameter the call leaves out counts (`fetch(url)`). Undefined when no parameter
    * takes one, the call does not resolve, or the parameter is a rest parameter.
    */
-  signalParameterOf(call: ts.CallExpression): SignalParameter | undefined;
+  signalParameterOf(call: ts.CallExpression | ts.NewExpression): SignalParameter | undefined;
   /**
    * Whether TypeScript reports that the end of a function can be reached although the function
    * must return a value: TS2366 (the return type does not include `undefined`), TS2355 (a
@@ -1044,7 +1199,176 @@ export type TypeQueries = {
    * those in its body. Asks for the type errors of the function's file, once per file.
    */
   reportsReachableEnd(fn: ts.FunctionLikeDeclaration): boolean;
+  /**
+   * The constructor TypeScript writes into the decorator metadata of a parameter
+   * (`design:paramtypes`) or a property (`design:type`), following the compiler's rules: unions
+   * and intersections are `Object` unless every member gives the same, literal types give their
+   * primitive, enums give the kind of their members, type aliases are resolved. `not-emitted` when
+   * the file's tsconfig does not emit decorator metadata.
+   */
+  metadataTypeOf(node: ts.ParameterDeclaration | ts.PropertyDeclaration): DecoratorMetadata;
+  /**
+   * The classes whose instances the value of an expression can hold, after awaiting a promise:
+   * each member of a union or an intersection, the elements of an array or a tuple, and, up to
+   * `depth` levels, the properties of an object type that is not a class instance (a wrapper such
+   * as `{ data: User[] }`). A class's own properties are not entered. `path` says where the
+   * instance sits (`""` for the value itself, `"data[]"` for the elements of its `data`). `any` is
+   * true when one of the types met is `any` or `unknown`: what it holds is not known.
+   */
+  instanceClassesOf(node: ts.Node, depth: number): InstanceClasses;
+  /**
+   * The nearest generic class or interface of a package that the type of an expression is, or
+   * extends, with the type arguments it is given there: for `pkg` `typeorm` and the names
+   * `Repository` and `MongoRepository`, a value typed `UserRepository` (which extends
+   * `Repository<User>`) gives `Repository` and `User`. Read from the type and its base types,
+   * nearest first, after removing `null` and `undefined`, up to 8 levels; `this` and a type
+   * parameter are read as their constraint, and an intersection (`Repository<User> & { … }`, what
+   * TypeORM's `extend` returns) as its members. Undefined when the type
+   * is not one of them, or is a union of several types.
+   */
+  genericBaseOf(node: ts.Node, pkg: string, names: ReadonlySet<string>): GenericBase | undefined;
+  /**
+   * Whether the type of an expression is, or extends, one of `classes` (class and interface
+   * declarations): read from the type and its base types after removing `null` and `undefined`,
+   * up to 8 levels. A class itself (`Store.create()`) is read as its instances. False for a union
+   * of several types, and for a type it cannot read.
+   */
+  isOrExtends(node: ts.Node, classes: ReadonlySet<ts.Node>): boolean;
+  /**
+   * The properties of the type of an expression or a type node (`Env` in `ConfigService<Env>`;
+   * a type parameter widened to its constraint), each with its type as TypeScript prints it,
+   * sorted by name. Undefined when the type is not an object type.
+   */
+  propertyTypesOf(node: ts.Node): readonly PropertyTypeText[] | undefined;
+  /**
+   * Whether argument `argumentIndex` of the call goes to a parameter declared `unknown`, or typed
+   * by a type parameter of the function itself with no constraint or the constraint `unknown`
+   * (`<T>(value: T)`, not the `V` of `Map<K, V>.set`): the
+   * callee accepts any value and so must check it. Read from the declaration of the signature
+   * TypeScript picks for the call, before its type parameters are filled in. False for a rest
+   * parameter, an argument after a spread, and a call that does not resolve.
+   */
+  parameterTakesUnknown(call: ts.CallExpression, argumentIndex: number): boolean;
+  /**
+   * The type of an expression (`"type"`), the type the surrounding code expects for it
+   * (`"contextual"`, as `contextualTypeTextOf`), or the type a type node names, as a check written
+   * in code can test it (`TypeShape`). Undefined when such a check cannot be written from the type
+   * alone: a generic type (other than an array), a function, a tuple, an index signature, an
+   * intersection, an enum, a class with a private member, a type of the platform's lib other than
+   * an array (`Date`, `Map`), `any`, `unknown`, `symbol`, or nesting deeper than 8 levels.
+   */
+  typeShapeOf(node: ts.Node, from: "type" | "contextual"): TypeShape | undefined;
 };
+
+/**
+ * A type as a check written in code tests it (`TypeQueries.typeShapeOf`). `boolean` is a primitive,
+ * not the union of `true` and `false`. An object's `text` is how the code can name its type: its
+ * alias, interface or class name, or the object type written out. A `recursive` shape is a named
+ * object type met again inside itself.
+ */
+export type TypeShape =
+  | { readonly kind: "primitive"; readonly name: "string" | "number" | "boolean" | "bigint" }
+  | { readonly kind: "literal"; readonly literal: Literal }
+  | { readonly kind: "union"; readonly members: readonly TypeShape[] }
+  | { readonly kind: "array"; readonly element: TypeShape }
+  | {
+      readonly kind: "object";
+      /** The type's identity: where it is declared, so two types of one name differ. */
+      readonly id: string;
+      readonly name: string | undefined;
+      readonly text: string;
+      readonly properties: readonly TypeShapeProperty[];
+    }
+  | { readonly kind: "recursive"; readonly id: string; readonly name: string };
+
+/** One property of an object `TypeShape`, in declaration order. */
+export type TypeShapeProperty = {
+  readonly name: string;
+  readonly optional: boolean;
+  readonly shape: TypeShape;
+};
+
+/** What `TypeQueries.genericBaseOf` finds: the base's name, and each type argument it is given. */
+export type GenericBase = {
+  readonly name: string;
+  readonly typeArguments: readonly TypeArgument[];
+};
+
+/**
+ * A type argument: a class of the project or a package, with its declaration, or another type
+ * (an interface, a type parameter, `any`), as TypeScript prints it.
+ */
+export type TypeArgument =
+  | { readonly kind: "class"; readonly name: string; readonly declaration: ts.ClassDeclaration }
+  | { readonly kind: "other"; readonly text: string };
+
+/** What `TypeQueries.instanceClassesOf` finds. */
+export type InstanceClasses = {
+  readonly classes: readonly {
+    readonly name: string;
+    readonly declaration: ts.ClassDeclaration;
+    readonly path: string;
+    /** The class is the value's whole type there, not a member of an intersection with it. */
+    readonly whole: boolean;
+  }[];
+  readonly any: boolean;
+};
+
+/** One property of a type, as `TypeQueries.propertyTypesOf` gives it. */
+export type PropertyTypeText = {
+  readonly name: string;
+  readonly text: string;
+  readonly optional: boolean;
+  /** The property's type is `any` or `unknown`. */
+  readonly open: boolean;
+  /**
+   * The platform's own type of the property, `null` and `undefined` aside, as `platformTypeOf`
+   * names it (`AbortSignal`); null for any other type.
+   */
+  readonly platform: string | null;
+  /** The property's type includes `null` or `undefined` (an optional property's does). */
+  readonly nullish: boolean;
+};
+
+/**
+ * A constructor TypeScript writes for a declaration into the `design:type` and
+ * `design:paramtypes` metadata under `emitDecoratorMetadata` (the compiler's `serializeTypeNode`).
+ */
+export type MetadataType =
+  | {
+      readonly kind: "global";
+      readonly name:
+        | "String"
+        | "Number"
+        | "Boolean"
+        | "Object"
+        | "Array"
+        | "Promise"
+        | "Function"
+        | "Symbol"
+        | "BigInt";
+    }
+  /** `void 0`: `undefined`, `void`, `never`, `null`. */
+  | { readonly kind: "undefined" }
+  /** A class (or another value with construct signatures), by the name the code writes. */
+  | { readonly kind: "class"; readonly name: string; readonly symbol: SymbolRef | undefined }
+  /** A name that resolves to no type: emitted as `typeof X === "function" ? X : Object`. */
+  | { readonly kind: "unresolved"; readonly name: string };
+
+/** What the decorator metadata of a parameter or property holds (`TypeQueries.metadataTypeOf`). */
+export type DecoratorMetadata =
+  /** The project's tsconfig does not turn on `experimentalDecorators` and `emitDecoratorMetadata`. */
+  | { readonly kind: "not-emitted" }
+  | {
+      readonly kind: "emitted";
+      /** What TypeScript writes. */
+      readonly type: MetadataType;
+      /**
+       * The same rules with `null` and `undefined` left out of unions (as TypeScript does without
+       * `strictNullChecks`): the runtime type the declaration names, `Number` for `number | undefined`.
+       */
+      readonly withoutNullish: MetadataType;
+    };
 
 export type ReportProblem = {
   message: string;
@@ -1103,6 +1427,39 @@ export type FunctionFacts = {
    * property (RTK Query's `cacheEntryRemoved`). An `await` of it is not a way out.
    */
   readonly neverRejects?: true;
+  /**
+   * The function given as argument `argument` is run by the library, and the function it returns
+   * is called later as its cleanup (React's `useEffect`): a value released in that cleanup is
+   * released, and what the callback starts is the library's rule's to check.
+   */
+  readonly cleanup?: { readonly argument: number };
+  /**
+   * For a NestJS exception filter class of the package: the error classes it catches, as
+   * `errors/throws` names classes (`package:axios#AxiosError`, or a bare name of the package or a
+   * platform error such as `Error`); `["*"]` catches every error.
+   */
+  readonly catches?: readonly string[];
+  /** For a NestJS guard class of the package: whether it authenticates the request. */
+  readonly authenticates?: boolean;
+  /**
+   * The value comes from outside the program and is not checked: the result of a call of the
+   * function (`Redis.get`), or the value of the property (`AxiosResponse.data`). Read like a
+   * `JSON.parse` result by `node/external-data-not-validated`.
+   */
+  readonly external?: true;
+  /**
+   * For an error class of the package: the class it extends, as the package exports it
+   * (`TypeORMError`) or a platform error (`Error`), so a reader can follow its parents
+   * (`nestjs/error-becomes-500` looks for an `HttpException` or a `statusCode` field).
+   */
+  readonly extends?: string;
+  /**
+   * For a class of the package: `false` when a method it inherits does not do what the facts of
+   * the class that declares it say (TypeORM's `MongoRepository` inherits `save` from `Repository`
+   * but runs no SQL). A call on it, or on a class that extends it, then reads only its own lines
+   * (`MongoRepository.save`).
+   */
+  readonly inheritedFacts?: false;
 };
 
 /**
@@ -1113,8 +1470,111 @@ export type FunctionFacts = {
 export type ReleaseFact = "release" | { readonly release: string };
 export type PackageFactsConfig = Readonly<Record<string, Readonly<Record<string, FunctionFacts>>>>;
 
-/** Where a library fact comes from, in order of trust. */
-export type FactSource = "config" | "declared" | "inferred" | "unknown";
+/**
+ * The config's `facts` as written: each package's lines, and optionally under `"@versions"` the
+ * semver range of the package's versions they were stated for (`"^3.2.0"`). For a project that
+ * runs another version, or one whose version is not known, the package's lines are not applied.
+ */
+export type PackageFactsInput = Readonly<Record<string, PackageFactsTable>>;
+
+/** One package's lines in the config's `facts`, with the optional `"@versions"` range. */
+export type PackageFactsTable = {
+  readonly "@versions"?: string;
+  readonly [name: string]: FunctionFacts | string | undefined;
+};
+
+/**
+ * The versions of a package a pack's shipped facts were verified on (`Plugin.factsVerified`): a
+ * semver range (`">=0.3.17 <=1.1.2"`), and the evidence. For a project that runs another version,
+ * or one whose version is not known, the pack's lines for the package are not applied.
+ */
+export type VerifiedFacts = { readonly verified: string; readonly evidence: string };
+
+/**
+ * A package's facts lines that are not applied in a file: the project runs a version outside the
+ * range they are for, or its version is not known. A call they would name is "not checked", with
+ * `reason` after "not checked: … : " and `hint`.
+ */
+export type WithheldFacts = {
+  readonly package: string;
+  readonly source: "config" | "shipped";
+  readonly functions: Readonly<Record<string, FunctionFacts>>;
+  readonly reason: string;
+  readonly hint: string;
+};
+
+/** What a "not checked" finding needs a `facts` line to state of a package call. */
+export type FactSide = "throws" | "rejects";
+
+/**
+ * A `facts` line that would decide a "not checked" finding (`Finding.needs`): the key that names
+ * the call, at the function grain (`"typeorm"`, `"Repository.save"`), the package's version the
+ * project runs, and what the line states. The editor and `check --fix` offer to write it, and
+ * `stateward coverage --facts` ranks the calls by how many findings each would decide.
+ */
+export type FactNeed = {
+  readonly module: string;
+  readonly name: string;
+  /** The package's version the project runs; absent when it is not known. */
+  readonly version?: string;
+  readonly states: readonly FactSide[];
+};
+
+/**
+ * A `facts` key for a declaration outside the project (`TypeQueries.factModuleOf`): its module
+ * and name, `platform` when the module's types are the platform's; `unnamed` when no module
+ * names it, with `through`, the module the reference is imported from, when it is imported.
+ */
+export type FactModule =
+  | {
+      readonly kind: "named";
+      readonly module: string;
+      readonly name: string;
+      readonly platform: boolean;
+    }
+  | { readonly kind: "unnamed"; readonly through?: string };
+
+/**
+ * The `facts` key for a call or a class outside the project (`factKeyOf`): its module, its name
+ * there, and the version of the package that owns the module (absent for the platform's modules
+ * and when it is not known); `unnamed` with the code as written and why no key can name it.
+ */
+export type FactKey =
+  | {
+      readonly kind: "named";
+      readonly module: string;
+      readonly name: string;
+      readonly version?: string;
+    }
+  | { readonly kind: "unnamed"; readonly name: string; readonly reason: string };
+
+/** A call a finding depends on that no `facts` key can name (`Finding.unnamed`), and why. */
+export type UnnamedFact = { readonly name: string; readonly reason: string };
+
+/**
+ * Where a library fact comes from: the config's `facts`, the facts a pack ships (`Plugin.facts`),
+ * or not known. A package's code and doc comments are never read for it (0041).
+ */
+export type FactSource = "config" | "shipped" | "unknown";
+
+/**
+ * What a `facts` key names in a program (`TypeQueries.factTarget`): the declarations of the
+ * symbol it resolves to; `no-module` when its module does not resolve from the project;
+ * `no-name` when the module has no such name.
+ *
+ * `declarations` holds what the key states on any call. A class or package key also names the
+ * methods a class inherits: those are in `throughReceiver`, each with the class declarations its
+ * receiver must be, or extend (`TypeQueries.isOrExtends`), for the key to state the call. A
+ * `"Store.*"` line states `store.find()` on a `Store`, never `base.find()` on its plain `Base`.
+ */
+export type FactTarget =
+  | {
+      readonly kind: "found";
+      readonly declarations: ReadonlySet<ts.Node>;
+      readonly throughReceiver: ReadonlyMap<ts.Node, ReadonlySet<ts.Node>>;
+    }
+  | { readonly kind: "no-module" }
+  | { readonly kind: "no-name" };
 
 /**
  * How a plugin knows the functions of one package the project calls, for `stateward deps`: each
@@ -1191,7 +1651,7 @@ export type StatedGuarantee = {
   /** The places the proof covers, in file and offset order; empty when nothing uses it. */
   readonly covered: readonly CoveredPlace[];
   /**
-   * Places that use the guarantee's value in a way the rule cannot follow (a release only in a
+   * Places that use the guarantee's value in a way the rule cannot follow (a change only in a
    * closure nothing calls, an `if` chain over an open value): none is proven, so the guarantee
    * reads "not checked" while one is left, never proven and never unused.
    */
@@ -1201,7 +1661,7 @@ export type StatedGuarantee = {
 /** A place a rule cannot follow, and what is in it, as `not checked: …` says it. */
 export type UncheckedPlace = {
   readonly location: Location;
-  /** After "not checked: ": "released only in `later`, which nothing calls". */
+  /** After "not checked: ": "changed only in `later`, which nothing calls". */
   readonly reason: string;
 };
 
@@ -1214,6 +1674,12 @@ export type FileContext<O extends Options = Options> = {
    * order. The config's own `facts` line for a function wins over a shipped one.
    */
   readonly shippedFacts: PackageFactsConfig;
+  /**
+   * The facts lines of `facts` and `shippedFacts` left out for this file because they are for
+   * other versions of their package than the one its project runs (`"@versions"`,
+   * `Plugin.factsVerified`); empty for most files. A call one would name is "not checked".
+   */
+  readonly withheldFacts: readonly WithheldFacts[];
   /** The rule's options: the config's values with the defaults filled in; `{}` when it declares none. */
   readonly options: O;
   readonly sourceFile: ts.SourceFile;
@@ -1227,6 +1693,10 @@ export type FileContext<O extends Options = Options> = {
     hint: string;
     node: ts.Node;
     against?: ts.Node | SymbolRef;
+    /** The `facts` lines that would decide it (`Finding.needs`). */
+    needs?: readonly FactNeed[];
+    /** The calls no `facts` key can name (`Finding.unnamed`). */
+    unnamed?: readonly UnnamedFact[];
   }): void;
   /**
    * The references in this file to the declarations that state a trait the active rules prove
@@ -1241,10 +1711,21 @@ export type FileContext<O extends Options = Options> = {
   read(ref: LedgerRef, outcome: ReadOutcome): void;
 };
 
+/**
+ * The analyses a project rule reads (`ProjectRule.reads`), by id `"<plugin>/<name>"`: each as JSON
+ * in the shape its publisher's package exports (`{ "errors/throws": ThrowsAnalysis }`).
+ */
+export type Analyses = Readonly<Record<string, Json>>;
+
 /** Project rules decide from their JSON summaries alone, so their results can be cached. */
-export type ProjectContext<O extends Options = Options> = {
+export type ProjectContext<O extends Options = Options, A extends Analyses = Analyses> = {
   /** The rule's options, as in `FileContext`. */
   readonly options: O;
+  /**
+   * The analyses the rule reads (`ProjectRule.reads`), by id, computed once per check: the rule
+   * runs only when every one of them is there. `{}` for a rule that reads none.
+   */
+  readonly analyses: A;
   report(problem: {
     message: string;
     hint: string;
@@ -1269,12 +1750,38 @@ export type ProjectContext<O extends Options = Options> = {
     location: Location;
     /** The declarations whose proof stops here, as `against` names them. */
     against?: readonly Location[];
+    /** The `facts` lines that would decide it (`Finding.needs`). */
+    needs?: readonly FactNeed[];
+    /** The calls no `facts` key can name (`Finding.unnamed`). */
+    unnamed?: readonly UnnamedFact[];
+  }): void;
+  /**
+   * A place the rule judged on what is known, leaving out package calls whose errors no `facts`
+   * line states (`CheckResult.unstated`): not a finding, and not "not checked". The run counts
+   * these places in one line, and `stateward coverage --facts` lists the lines they need.
+   */
+  unstated(input: {
+    location: Location;
+    needs?: readonly FactNeed[];
+    unnamed?: readonly UnnamedFact[];
   }): void;
   /**
    * Settles a reference the rule's file side handed on (`ReadOutcome` `handed-on`), by its id and
    * trait as the summaries keep them: `decided`, `irrelevant` or `unchecked`.
    */
   read(ref: { readonly id: string; readonly trait: string }, outcome: ReadOutcome): void;
+};
+
+/**
+ * A place a rule judged on what is known, leaving out package calls whose errors no `facts` line
+ * states (`ProjectContext.unstated`): the lines that would state them (`needs`), and the calls no
+ * key can name (`unnamed`).
+ */
+export type UnstatedPlace = {
+  readonly ruleId: string;
+  readonly location: Location;
+  readonly needs?: readonly FactNeed[];
+  readonly unnamed?: readonly UnnamedFact[];
 };
 
 export type FileRule<S extends OptionSpecs = OptionSpecs, G extends string = string> = {
@@ -1290,16 +1797,47 @@ export type FileRule<S extends OptionSpecs = OptionSpecs, G extends string = str
   summarize?(ctx: FileContext<OptionsOf<S>>): Json | undefined;
 };
 
+/**
+ * Every order of the keys of `K`, each once: what `reads` lists for a rule that types its
+ * analyses (`["errors/throws"]`, or both orders of two).
+ */
+type EveryOrder<K extends string, All extends string = K> = [K] extends [never]
+  ? []
+  : K extends K
+    ? [K, ...EveryOrder<Exclude<All, K>>]
+    : never;
+
+/**
+ * A project rule's `reads` (`ProjectRule.reads`): any analysis ids for a rule that does not type
+ * them; for a rule that names its analyses in its type (`{ "errors/throws": ThrowsAnalysis }`),
+ * required and listing exactly those, so `ctx.analyses` holds every one the type promises.
+ */
+export type ReadsOf<A extends Analyses> = string extends keyof A
+  ? {
+      /**
+       * The analyses this rule reads, by id `"<plugin>/<name>"` (`Plugin.analyses`): core runs
+       * each once per check, however many rules read it, and passes it in
+       * `ProjectContext.analyses`; the rule is checked again when one changes. Without the
+       * publisher in the config's plugins, the rule reports one "not checked" finding that names
+       * the missing pack.
+       */
+      reads?: readonly string[];
+    }
+  : [keyof A] extends [never]
+    ? { reads?: readonly [] }
+    : { reads: Readonly<EveryOrder<Extract<keyof A, string>>> };
+
 export type ProjectRule<
   Summary extends Json = Json,
   S extends OptionSpecs = OptionSpecs,
   G extends string = string,
-> = {
+  A extends Analyses = Analyses,
+> = ReadsOf<A> & {
   kind: "project";
   meta: RuleMeta<S, G>;
   /** Per file and cacheable, hence JSON. */
   summarize(ctx: FileContext<OptionsOf<S>>): Summary | undefined;
-  check(summaries: ReadonlyMap<string, Summary>, ctx: ProjectContext<OptionsOf<S>>): void;
+  check(summaries: ReadonlyMap<string, Summary>, ctx: ProjectContext<OptionsOf<S>, A>): void;
   /**
    * For `stateward plan` and `coverage`: why this rule, though on, cannot report anything in this
    * project, as a short phrase after "silent: "; undefined when it can. Only for a reason that is
@@ -1427,6 +1965,54 @@ export type EditorContributions = {
   }): readonly StatedGuarantee[];
 };
 
+/** Where a place in a report is, as the developer reads it: a path from their folder, a 1-based line. */
+export type ReportPlace = { readonly file: string; readonly line: number };
+
+/** What a plugin's report reads (`PluginReport.run`). */
+export type ReportInput = {
+  /**
+   * The summaries a project rule of the plugin produced in the check that ran just before, by
+   * file, or undefined when that rule did not run (as in `EditorContributions.hover`).
+   */
+  readonly projectSummaries: (ruleId: string) => ReadonlyMap<string, Json> | undefined;
+  /** Where a location is, for the text and the rows. */
+  readonly place: (location: Location) => ReportPlace;
+};
+
+/** What a report gives: its rows as plain data (`--format json`), and the text to print. */
+export type ReportOutput = { readonly rows: readonly Json[]; readonly text: string };
+
+/**
+ * A read-only report a plugin contributes (`Plugin.reports`), run as `stateward <name>` after a
+ * check of the project. It decides no finding: it shows what the plugin's rules read.
+ */
+export type PluginReport = {
+  /** What it shows, in one sentence: the line of `stateward --help` and `stateward <name> --help`. */
+  readonly help: string;
+  readonly run: (input: ReportInput) => ReportOutput;
+};
+
+/**
+ * What an analysis's `summarize` reads of a file: the file and its types, and the facts about
+ * packages. It reports nothing: an analysis decides no finding.
+ */
+export type AnalysisContext = Pick<
+  FileContext,
+  "file" | "sourceFile" | "types" | "facts" | "shippedFacts" | "withheldFacts"
+>;
+
+/**
+ * An analysis a plugin publishes for project rules to read (`Plugin.analyses`, `ProjectRule.reads`),
+ * of any pack. Core runs it once per check when a rule that is on reads it, whether or not the
+ * publisher's own rules are on. Its shape is a type the publisher's package exports.
+ */
+export type PluginAnalysis<Summary extends Json = Json, Result extends Json = Json> = {
+  /** One file in, JSON out, as a project rule's `summarize`: cached under the file's dependency fingerprint. */
+  summarize(ctx: AnalysisContext): Summary | undefined;
+  /** Every file's summary in (by file, in file order), the analysis out. Same summaries, same result. */
+  solve(summaries: ReadonlyMap<string, Summary>): Result;
+};
+
 /** Rule ids are "<plugin name>/<rule key>". */
 export type Plugin = {
   name: string;
@@ -1440,6 +2026,43 @@ export type Plugin = {
    * Every rule reads them as `FileContext.shippedFacts`; the config's facts win over them.
    */
   facts?: PackageFactsConfig;
+  /**
+   * The versions of each package `facts` names that the facts were verified on, by package. A
+   * project that runs another version, or one whose version is not known, does not get the
+   * package's lines: a call they would name is "not checked". A package not listed here gets its
+   * lines on every version.
+   */
+  factsVerified?: Readonly<Record<string, VerifiedFacts>>;
+  /**
+   * Read-only reports, by command name (kebab-case): the CLI runs each as `stateward <name>`
+   * and lists it in `stateward --help`. The CLI's own commands come first: a report named like
+   * one of them is not run.
+   */
+  reports?: Readonly<Record<string, PluginReport>>;
+  /**
+   * Analyses for project rules of any pack to read, by name (kebab-case); a rule reads one as
+   * `"<plugin>/<name>"` (`ProjectRule.reads`).
+   */
+  analyses?: Readonly<Record<string, PluginAnalysis>>;
+  /**
+   * Test and fixture files the pack's library names in its own way (globs, as `exclude` writes
+   * them), such as a framework's own fixture folder. They join the default `exclude` while the pack
+   * is loaded, unless the config's own `exclude` leaves out one of `defaults.exclude`.
+   */
+  defaultExclude?: readonly string[];
+  /**
+   * Rule ids a release renamed, to the id the rule has now:
+   * `{ "unions/default-hides-cases": "unions/non-exhaustive-switch" }`. A rule that moved to
+   * another pack is listed by both packs. A config, an ignore comment, the rollout file and the
+   * baseline that use the old id still work, with a warning that says what to rename.
+   */
+  renamed?: Readonly<Record<string, string>>;
+  /**
+   * Rule ids a release removed, with the add-ons of the same id that turned them on:
+   * `["errors/narrow-try"]`. A config, an ignore comment, the rollout file and the baseline that
+   * still name one keep working: the entry has no effect, and a warning says to delete it.
+   */
+  removed?: readonly string[];
 };
 
 /** A plugin that keeps its literal name and rule keys, as `definePlugin` returns it. */
@@ -1449,6 +2072,12 @@ export type PluginOf<N extends string, R extends Readonly<Record<string, PluginR
   rules: R;
   editor?: EditorContributions;
   facts?: PackageFactsConfig;
+  factsVerified?: Readonly<Record<string, VerifiedFacts>>;
+  reports?: Readonly<Record<string, PluginReport>>;
+  analyses?: Readonly<Record<string, PluginAnalysis>>;
+  defaultExclude?: readonly string[];
+  renamed?: Readonly<Record<string, string>>;
+  removed?: readonly string[];
 };
 
 /** Every rule id ("<plugin>/<rule key>") a plugin type offers; any string pair for a wide `Plugin`. */
@@ -1505,12 +2134,24 @@ export type Config = {
   replacesDefaultExclude: boolean;
   plugins: readonly Plugin[];
   /**
+   * Packages whose types are the platform, besides TypeScript's own lib and Node's types
+   * (`@types/node`): `["bun-types", "@cloudflare/workers-types"]`. What they declare is read as
+   * the platform's own (`TypeQueries.isPlatformName`), as Node's is. `[]` when the config adds none.
+   */
+  platform: readonly string[];
+  /**
    * The preset that turns rules on by tier, or undefined: then only what `groups`, `rules` and
    * `addons` name is on (a plugin alone turns nothing on).
    */
   preset: Preset | undefined;
   /** Add-ons switched on, each "<plugin>/<addon>". */
   addons: readonly string[];
+  /**
+   * True turns on every convention rule of the loaded packs (tier `convention`) and every option
+   * marked `convention`: checks of a team convention rather than facts about the code. False by
+   * default; a convention rule can also be turned on alone by its id under `rules`.
+   */
+  conventions: boolean;
   rules: Readonly<Record<string, RuleSetting>>;
   /** A setting for every rule of a group, by "<plugin>/<group>"; an explicit `rules` entry wins over it. */
   groups: Readonly<Record<string, RuleSetting>>;
@@ -1526,16 +2167,23 @@ export type Config = {
   rollout: boolean;
   /** Absolute folder of the config file, where `stateward.rollout.json` lives. Set by `parseConfig`. */
   configDir: string;
-  /** What the developer says about packages' functions. */
+  /** What the developer says about packages' functions, without `"@versions"`. */
   facts: PackageFactsConfig;
+  /** The range of versions each package's facts are for (`"@versions"`), by package. */
+  factVersions: Readonly<Record<string, string>>;
   /** Settings for some files, in the order they apply (the later one wins). */
   overrides: readonly ConfigOverride[];
   ignores: IgnoreOptions;
   /**
-   * What the config should change though it still works: an old rule, group or add-on id
-   * (`renamed.ts`), one line each. Empty for most configs; the CLI and the editor show them.
+   * What the config should change though it still works: an old rule, group or add-on id, or a
+   * removed one (`renamed.ts`), one line each. Empty for most configs; the CLI and the editor show them.
    */
   warnings: readonly string[];
+  /**
+   * What the config does that the developer may not expect, though it is valid: a rule turned on
+   * in `rules` that a release made off by default. One line each; the CLI shows them as infos.
+   */
+  notes: readonly string[];
   /**
    * How the places stateward could not check (unknown findings) are shown: as infos (the
    * default), as warnings, or "off": left out of the list and the editor but still counted in the
@@ -1592,8 +2240,15 @@ export type UserConfig<
     | "replacesDefaultExclude"
     | "tsconfig"
     | "tsconfigAsWritten"
+    | "facts"
+    | "factVersions"
   >
 > & {
+  /**
+   * What the developer says about packages' functions, by package; `"@versions"` in a package's
+   * lines gives the range of its versions they are for.
+   */
+  facts?: PackageFactsInput;
   /**
    * The tsconfig to check, relative to this file's folder (`"tsconfig.json"` by default), or several,
    * with globs: each one found is checked as its own project.
@@ -1636,9 +2291,12 @@ export type ExtendedConfig = Partial<
     | "replacesDefaultExclude"
     | "tsconfig"
     | "tsconfigAsWritten"
+    | "facts"
+    | "factVersions"
   >
 > & {
   tsconfig?: string | readonly string[];
+  facts?: PackageFactsInput;
   plugins?: readonly Plugin[];
   extends?: readonly ExtendedConfig[];
   rules?: Readonly<Record<string, RuleConfig>>;
@@ -1719,14 +2377,42 @@ export type CheckResult = {
    * What the run could not check as a whole, said once (not part of the JSON contract yet).
    * `missingTypes`: rules that ran where their library's types do not resolve
    * (`RuleInfo.needsTypes`), by library, rule ids sorted. `looseNulls`: the tsconfigs, absolute,
-   * whose projects check without `strictNullChecks`. Left out when there is nothing to say.
+   * whose projects check without `strictNullChecks`. `unreadTestConfigs`: the test-runner configs,
+   * absolute, whose test files could not be read, so those tests may be checked as code.
+   * `unmatchedFacts`: the config's facts lines that name nothing in their package;
+   * `factsNotChecked`: those whose package's types could not be read. Left out when there is
+   * nothing to say.
    */
   notes?: CheckNotes;
+  /**
+   * The places rules judged on what is known, leaving out package calls whose errors no `facts`
+   * line states (`ProjectContext.unstated`), sorted by file, start, rule id. Not findings: the run
+   * says how many in one line, and `stateward coverage --facts` lists the lines they need. Absent
+   * when there are none.
+   */
+  unstated?: readonly UnstatedPlace[];
 };
 
 export type CheckNotes = {
   readonly missingTypes: readonly MissingTypes[];
   readonly looseNulls: readonly string[];
+  readonly unreadTestConfigs: readonly string[];
+  /**
+   * The config's `facts` lines whose name finds no declaration in their package's types, one
+   * warning each, with the closest declared path when one is near; and those whose `throws` or
+   * `rejects` fits none of the functions they name, with the kind that does.
+   */
+  readonly unmatchedFacts: readonly string[];
+  /**
+   * The config's `facts` lines whose package's types could not be read, so whether they name a
+   * declaration is not known: "not checked: whether `ioredis` declares `Redis.hget`: <reason>".
+   */
+  readonly factsNotChecked: readonly string[];
+  /**
+   * The config's facts for a package that this project runs another version of than their
+   * `"@versions"` says, or whose version is not known: they are not applied, one warning each.
+   */
+  readonly factsOutOfRange: readonly string[];
 };
 
 /** Rules that could not run because a library's types do not resolve, and the reason in words. */

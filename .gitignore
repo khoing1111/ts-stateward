@@ -9,3 +9,6 @@ packages/cli/test/fixtures/tmp-*/
 python/target/
 python/.venv/
 python/.spike-corpus/
+
+# Projects the CLI tests write and remove; left behind when a run is cut off
+packages/cli/test/fixtures/.adversarial-*/

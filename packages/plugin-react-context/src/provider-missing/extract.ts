@@ -5,7 +5,6 @@ import { markContextReferences } from "../context-reads.js";
 import { declareFixOf, removalOf } from "./declare-fix.js";
 import { fateOf, isValueWrapper, type FateEnv } from "./fate.js";
 import { placementOf } from "./placement.js";
-import { usesCompiler } from "../provider-value/react.js";
 import { uncheckedAt } from "../provider-value/stable.js";
 import {
   REQUIRED_CONTEXT,
@@ -723,7 +722,7 @@ export function summarizeFile(
       name: tagText(tag),
       loc: locOf(opening),
       unchecked: stated.traits.includes(STABLE_CONTEXT)
-        ? uncheckedAt(ctx.types, usesCompiler(ctx.types, ctx.file), opening).map((place) => ({
+        ? uncheckedAt(ctx.types, opening).map((place) => ({
             loc: locOf(place.node),
             reason: place.reason,
           }))

@@ -37,6 +37,8 @@ import type {
   RuleSelection,
   TokenType,
   TypeQueries,
+  ReportOutput,
+  ReportPlace,
 } from "./types.js";
 
 export type CheckInput = {
@@ -151,6 +153,15 @@ export type Checker = {
    * before a check. Pair them with that check's findings with `proveGuarantees`.
    */
   guarantees(): readonly StatedGuarantee[];
+  /**
+   * Runs the report `report` of `plugin` (`Plugin.reports`) on the summaries of the last full
+   * check; undefined when that plugin has no such report.
+   */
+  report(
+    plugin: string,
+    report: string,
+    place: (location: Location) => ReportPlace,
+  ): ReportOutput | undefined;
   /**
    * Tries each fix of `findings` on a copy of the code of the last run (fixes.ts) and returns the
    * findings in the same order, each with only the fixes that compile. Verdicts are kept in the
@@ -395,6 +406,15 @@ export function createChecker({
       // declaration the ledger has references to (a function stated by its return type).
       const known = [...listed, ...unlistedGuarantees(stated, listed)];
       return [...known, ...ledgerGuarantees(ledgerRefs, known, tagRules)];
+    },
+    report(pluginName, reportName, place) {
+      const plugin = config.plugins.find((one) => one.name === pluginName);
+      const reports = plugin?.reports;
+      if (reports === undefined || !Object.hasOwn(reports, reportName)) return undefined;
+      return reports[reportName]?.run({
+        projectSummaries: (ruleId) => summaries.get(ruleId)?.(),
+        place,
+      });
     },
     reviewFixes(findings) {
       const units = (lastUnits ??= backend.open(new Map()));

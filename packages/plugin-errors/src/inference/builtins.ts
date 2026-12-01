@@ -182,39 +182,3 @@ export const DEFERRED_CALLERS: ReadonlySet<string> = new Set([
   "IntersectionObserver",
   "PerformanceObserver",
 ]);
-
-/**
- * React's built-in hooks do not throw in correct use (misuse, like a hook called conditionally, is
- * a bug the rules-of-hooks lint finds, not part of their contract), so a call to one adds nothing.
- * Without this, every component would carry "unknown (package react)". `use()` is left out: it
- * rethrows a rejected promise.
- */
-const NON_THROWING_REACT_HOOKS: ReadonlySet<string> = new Set([
-  "useState",
-  "useReducer",
-  "useEffect",
-  "useLayoutEffect",
-  "useInsertionEffect",
-  "useMemo",
-  "useCallback",
-  "useRef",
-  "useContext",
-  "useId",
-  "useTransition",
-  "useDeferredValue",
-  "useImperativeHandle",
-  "useDebugValue",
-  "useSyncExternalStore",
-  "useOptimistic",
-  "useActionState",
-  "useFormStatus",
-]);
-
-/** Whether a call into package `name`, written `callText`, is one of React's non-throwing hooks. */
-export function isNonThrowingReactHook(name: string, callText: string): boolean {
-  if (name !== "react" && name !== "react-dom") return false;
-  const callee = /([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(?/.exec(
-    callText.split(".").pop() ?? "",
-  )?.[1];
-  return callee !== undefined && NON_THROWING_REACT_HOOKS.has(callee);
-}

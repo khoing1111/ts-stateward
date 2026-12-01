@@ -1,4 +1,5 @@
 import { definePlugin, lazyRule, moduleLoader } from "@stateward/core";
+import { REACT_FACTS, REACT_FACTS_VERIFIED } from "./facts.js";
 import { guarantees } from "./latest-wins-guarantee.js";
 import { RULES } from "./rules.meta.js";
 
@@ -18,6 +19,15 @@ const load = {
 export function react() {
   return definePlugin({
     name: "react",
+    renamed: {
+      // 1.2.0 moved this rule to the react-context pack.
+      "react/provider-value-changes-every-render":
+        "react-context/provider-value-changes-every-render",
+      // A team convention, off in every preset (R129): the id says so.
+      "react/index-key-on-reordered-list": "react/convention/index-key-on-reordered-list",
+    },
+    facts: REACT_FACTS,
+    factsVerified: REACT_FACTS_VERIFIED,
     description:
       "Values that effects and memoized components depend on keep their identity; effects do not copy state, loop, leak or race; state updates see the latest state; flags do not stand in for one state.",
     rules: {
@@ -61,8 +71,8 @@ export function react() {
         load.closureReadsStaleState,
         (module) => module.closureReadsStaleState,
       ),
-      "index-key-on-reordered-list": lazyRule(
-        RULES["index-key-on-reordered-list"],
+      "convention/index-key-on-reordered-list": lazyRule(
+        RULES["convention/index-key-on-reordered-list"],
         load.indexKeyOnReorderedList,
         (module) => module.indexKeyOnReorderedList,
       ),

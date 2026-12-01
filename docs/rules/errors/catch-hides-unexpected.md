@@ -84,8 +84,11 @@ A `catch` that handles `NotFoundError` and `AuthError` and has no last branch ig
 
 ## Turn it on or off
 
+It is off by default because 57% of its findings on real projects were right (4 of 7 checked), under the 86% a rule needs to be on by default.
+
 ```ts
-rules: { "errors/catch-hides-unexpected": "off" } // or "warning"
+addons: ["errors/catch-hides-unexpected"]
+rules: { "errors/catch-hides-unexpected": "warning" } // on, as a warning
 rules: { "errors/catch-hides-unexpected": ["error", { restUsesError: true }] } // the last branch must use the error
 ```
 
@@ -95,4 +98,4 @@ Options, set as `rules: { "errors/catch-hides-unexpected": ["error", { … }] }`
 | --- | --- | --- | --- |
 | `restUsesError` | boolean | `false` | The branch for the other errors must use the error (rethrow it, wrap it, report it); a generic message alone does not count. |
 
-Core rule: error under `recommended` and `strict`. Group: `errors/catch`.
+Add-on rule, off until you list `errors/catch-hides-unexpected` in `addons`; then error under `recommended` and `strict`. Group: `errors/catch`.

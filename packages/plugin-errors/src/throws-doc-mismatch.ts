@@ -3,6 +3,7 @@ import type { Location, OptionsOf, ProjectContext, RelatedLocation } from "@stat
 import { catchName, className } from "./inference/format.js";
 import { analyse, collected, evaluated, relation } from "./inference/solve.js";
 import { REASON } from "./inference/summarize.js";
+import { decidingFacts } from "./inference/needs.js";
 import type { Analysis, Collected, FunctionEntry } from "./inference/solve.js";
 import { summarizeOnce } from "./inference/project.js";
 import { codeList, fitted } from "./text.js";
@@ -156,6 +157,8 @@ function check(
         hint: `remove \`${listed}\` from the tag if \`${name}\` cannot throw it; otherwise add \`@throws\` where it comes from`,
         location,
         against,
+        // Every call the function cannot follow decides it, not only the one the message names.
+        ...decidingFacts(all.unknowns.values()),
       });
       continue;
     }
@@ -183,12 +186,14 @@ function check(
           ? `not checked: the call \`${cut(source.text)}(…)\` cannot be followed (${source.reason})`
           : `not checked: what \`${cut(source.text)}\` throws is not known (${source.reason}), so \`@throws\` of \`${cut(name)}\` cannot be checked`,
       ),
-      hint: fitted(
-        (cut) =>
-          `call the function itself, or state what it throws with \`@throws\` on it or \`facts\`, so \`${cut(name)}\`'s tag can be checked`,
+      hint: fitted((cut) =>
+        source.fact?.kind === "untyped"
+          ? `import the module with \`import … from\`, so its types load and the call can be named in \`facts\`; then \`${cut(name)}\`'s tag can be checked`
+          : `call the function itself, or state what it throws with \`@throws\` on it or \`facts\`, so \`${cut(name)}\`'s tag can be checked`,
       ),
       location: locationOf(source.file, [source.start, source.end]),
       against,
+      ...decidingFacts([source]),
     });
   }
   const missing: { id: string; related: RelatedLocation | undefined }[] = [];

@@ -2,12 +2,13 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createChecker, parseConfig } from "@stateward/core";
-import type { Checker, Json, Plugin, RuleSetting } from "@stateward/core";
+import type { Checker, FactTarget, Json, Plugin, RuleSetting } from "@stateward/core";
 import { errors } from "../src/index.js";
 import { catchMissesError } from "../src/catch-misses-error.js";
 import { analyse } from "../src/inference/solve.js";
 import { throwsOf } from "../src/react/boundaries.js";
-import { isNonThrowingReactHook } from "../src/inference/builtins.js";
+import { quietCalls } from "../src/inference/packages.js";
+import ts from "@stateward/core/typescript";
 import { fixture } from "./helpers.js";
 
 const DIR = fixture("inference");
@@ -106,7 +107,7 @@ const cases: readonly (readonly [string, string, string, string])[] = [
     "a package",
     "unknowns.ts",
     "function fromPackage",
-    "throws: others not known (from remote: fake-lib: no readable source)",
+    "throws: others not known (from remote: fake-lib: its errors are not stated)",
   ],
   [
     "five sources at most",
@@ -260,16 +261,67 @@ describe("errors: early cut-off", () => {
   });
 });
 
-describe("React's built-in hooks", () => {
-  it("add nothing to what a component throws, so components are not all unknown", () => {
-    expect(isNonThrowingReactHook("react", "useState(0)")).toBe(true);
-    expect(isNonThrowingReactHook("react", "React.useEffect(() => {}, [])")).toBe(true);
-    expect(isNonThrowingReactHook("react", "useMemo<number>(() => 1, [])")).toBe(true);
+describe("calls the shipped facts say throw nothing", () => {
+  // React's hooks as the React pack states them (`throws: []`), declared as `@types/react` does.
+  const source = ts.createSourceFile(
+    "index.d.ts",
+    "declare namespace React {\n  function useState(): void;\n  function use(): void;\n}\n",
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const [space] = source.statements;
+  const declared =
+    space !== undefined && ts.isModuleDeclaration(space) && space.body !== undefined
+      ? space.body.getChildren(source).flatMap((child) => child.getChildren(source))
+      : [];
+  const nodeOf = (name: string): ts.Node => {
+    const found = declared.find((one) => ts.isFunctionDeclaration(one) && one.name?.text === name);
+    if (found === undefined) throw new Error(`no ${name}`);
+    return found;
+  };
+  // Another package's function of the same name: its own declaration.
+  const other = ts.createSourceFile(
+    "swr.d.ts",
+    "declare function useState(): void;\n",
+    ts.ScriptTarget.Latest,
+    true,
+  ).statements[0];
+  if (other === undefined) throw new Error("no swr declaration");
+  const call = (pkg: string, name: string) => ({
+    name: pkg,
+    id: `index.d.ts#React.${name}`,
+    node: pkg === "react" ? nodeOf(name) : other,
+    file: "index.d.ts",
+    through: undefined,
+  });
+  const shippedFacts = { react: { useState: { throws: [] }, use: { throws: ["Error"] } } };
+  // A key resolves to the declaration of its name in `react`, as the type checker resolves it.
+  const types = {
+    factTarget: (module: string, name: string): FactTarget =>
+      module === "react"
+        ? { kind: "found", declarations: new Set([nodeOf(name)]), throughReceiver: new Map() }
+        : { kind: "no-module" },
+    isOrExtends: () => false,
+  };
+
+  it("add nothing for a hook the facts say throws nothing, so components are not all unknown", () => {
+    expect(quietCalls({ facts: {}, shippedFacts, types }).test(call("react", "useState"))).toBe(
+      true,
+    );
   });
 
-  it("leave use(), other React functions and other packages as unknown", () => {
-    expect(isNonThrowingReactHook("react", "use(promise)")).toBe(false);
-    expect(isNonThrowingReactHook("react", 'createElement("div")')).toBe(false);
-    expect(isNonThrowingReactHook("swr", "useState(0)")).toBe(false);
+  it("leave a function the facts say throws, another package, and no facts at all as they are", () => {
+    expect(quietCalls({ facts: {}, shippedFacts, types }).test(call("react", "use"))).toBe(false);
+    expect(quietCalls({ facts: {}, shippedFacts, types }).test(call("swr", "useState"))).toBe(
+      false,
+    );
+    expect(quietCalls({ facts: {}, shippedFacts: {}, types }).test(call("react", "useState"))).toBe(
+      false,
+    );
+  });
+
+  it("read the config's own line instead, when it has one", () => {
+    const facts = { react: { useState: { throws: ["RangeError"] } } };
+    expect(quietCalls({ facts, shippedFacts, types }).test(call("react", "useState"))).toBe(false);
   });
 });

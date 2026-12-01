@@ -1,5 +1,5 @@
 import type ts from "@stateward/core/typescript";
-import { matchesName, type TypeQueries } from "@stateward/core";
+import { codeOnOneLine, matchesName, type TypeQueries } from "@stateward/core";
 
 /**
  * How a value says it failed, read from its type (the project's own `Result`, no helper library): a union with `ok: true | false`, one with `success: true | false` (zod's
@@ -57,7 +57,7 @@ export function resultShapeOf(
 
 /** Cuts `text` to `max` characters, ending in `…`, for a headline or an example line. */
 export function shorten(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = codeOnOneLine(text);
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 

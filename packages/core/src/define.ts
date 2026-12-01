@@ -1,14 +1,18 @@
 import type {
+  Analyses,
   EditorContributions,
   FileRule,
   Json,
   NoOptions,
   OptionSpecs,
   PackageFactsConfig,
+  PluginAnalysis,
   PluginOf,
   ProjectRule,
+  PluginReport,
   PluginRule,
   Rule,
+  VerifiedFacts,
 } from "./types.js";
 
 /**
@@ -23,7 +27,8 @@ export function defineRule<
   Summary extends Json,
   S extends OptionSpecs = NoOptions,
   G extends string = string,
->(rule: ProjectRule<Summary, S, G>): ProjectRule<Summary, S, G>;
+  A extends Analyses = Analyses,
+>(rule: ProjectRule<Summary, S, G, A>): ProjectRule<Summary, S, G, A>;
 export function defineRule(rule: Rule): Rule {
   return rule;
 }
@@ -38,6 +43,12 @@ export function definePlugin<
   rules: R;
   editor?: EditorContributions;
   facts?: PackageFactsConfig;
+  factsVerified?: Readonly<Record<string, VerifiedFacts>>;
+  reports?: Readonly<Record<string, PluginReport>>;
+  analyses?: Readonly<Record<string, PluginAnalysis>>;
+  defaultExclude?: readonly string[];
+  renamed?: Readonly<Record<string, string>>;
+  removed?: readonly string[];
 }): PluginOf<N, R> {
   return plugin;
 }

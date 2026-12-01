@@ -45,14 +45,14 @@ For yarn, pnpm or bun, and the VS Code extension, see [install.md](install.md). 
 
 ```text
 $ npx stateward check
-error[unions/non-exhaustive-switch]: the `default` of the `switch` on `status` takes "failed", "loading" and "ready", which no `case` names
- --> src/status.ts:7:5
+error[unions/non-exhaustive-switch]: `switch` on `status` does not handle "failed"
+ --> src/status.ts:4:3
   |
-7 |     default:
-  |     ^^^^^^^
+4 |   switch (status) {
+  |   ^^^^^^
   = fix: one of
-      - add `case "failed":`, `case "loading":` and `case "ready":` with their own code
-      - or allow them in `default`: `default: void (status satisfies "failed" | "loading" | "ready");`
+      - add `case "failed":` with its own code
+      - or add `default:` that allows it: `default: void (status satisfies "failed");`
   = docs: stateward explain unions/non-exhaustive-switch
 
 1 error, 2 warnings in 3 files (1.0 s). Run `stateward explain <rule>` for details.
@@ -73,6 +73,9 @@ summary:
 ```
 
 `stateward coverage` lists them per pack, with the change that would let stateward check them.
+A place a package call leaves not checked is decided by a `facts` line in the config:
+`stateward coverage --facts` lists those calls, most findings first, with the lines to paste
+([config.md](config.md#writing-the-lines)).
 
 `check` exits with 0 when there is no error, 1 when there is at least one, and 2 when it could not
 run or a rule failed.

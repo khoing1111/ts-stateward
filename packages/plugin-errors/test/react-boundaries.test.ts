@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { check, createChecker, parseConfig } from "@stateward/core";
-import type { CheckResult, Finding } from "@stateward/core";
+import type { CheckResult, Finding, Plugin } from "@stateward/core";
 import { errors } from "../src/index.js";
 import { NOT_CAUGHT } from "../src/react/boundaries.js";
 import { checkOnly, fixture, says, shown } from "./helpers.js";
@@ -18,8 +18,25 @@ class BoundaryTestError extends Error {
   }
 }
 
-function configOf(dir: string) {
-  const parsed = parseConfig({ preset: "recommended", plugins: [errors()] }, dir);
+/**
+ * What the React pack says of React's hooks the fixtures call (its `Plugin.facts`): they throw
+ * nothing. Without it a hook is a call into a package the errors pack cannot read.
+ */
+const reactFacts: Plugin = {
+  name: "react-facts",
+  description: "React's hooks, as the React pack states them",
+  rules: {},
+  facts: {
+    react: {
+      useState: { throws: [] },
+      useEffect: { throws: [], cleanup: { argument: 0 } },
+      useContext: { throws: [] },
+    },
+  },
+};
+
+function configOf(dir: string, plugins: readonly Plugin[] = [errors(), reactFacts]) {
+  const parsed = parseConfig({ preset: "recommended", plugins }, dir);
   if (!parsed.ok) throw new BoundaryTestError(parsed.errors.join("\n"));
   return parsed.value;
 }
@@ -89,7 +106,7 @@ describe("errors/render-throw-without-boundary", () => {
       const parsed = parseConfig(
         {
           preset: "recommended",
-          plugins: [errors()],
+          plugins: [errors(), reactFacts],
           rules: {
             "errors/render-throw-without-boundary": ["warning", { rootBoundaryCounts: true }],
           },
@@ -183,7 +200,7 @@ describe("errors hover on an error boundary", () => {
 
   it("stops at a nested boundary, and names what it cannot see", () => {
     expect(hoverAt("App.tsx", "ErrorBoundary\n")).toEqual([
-      "catches: SyntaxError (via <Stats> → useStats) | others not known (from useParams: react-router-dom: no readable source)" +
+      "catches: SyntaxError (via <Stats> → useStats) | others not known (from useParams: react-router-dom: its errors are not stated)" +
         `\n\n${NOT_CAUGHT}`,
     ]);
   });
@@ -191,6 +208,16 @@ describe("errors hover on an error boundary", () => {
   it("counts what an effect throws", () => {
     expect(hoverAt("Dashboard.tsx", "PanelBoundary>")).toEqual([
       `catches: RangeError (via <Chart> → drawChart)\n\n${NOT_CAUGHT}`,
+    ]);
+  });
+
+  it("reads React's hooks as the React pack's facts say: without them, a hook is not known", () => {
+    const alone = createChecker({ config: configOf(flagged, [errors()]), cwd: flagged });
+    alone.check();
+    const absolute = src(flagged, "UserPage.tsx");
+    const at = readFileSync(absolute, "utf8").indexOf("useUser(id)");
+    expect(alone.hover(absolute, at + 1)).toEqual([
+      "throws: NotFoundError | others not known (from useState: react: its errors are not stated)",
     ]);
   });
 
@@ -204,7 +231,7 @@ describe("errors hover on an error boundary", () => {
     const layout = src(clean, "Layout.tsx");
     const at = readFileSync(layout, "utf8").indexOf("<ErrorBoundary");
     expect(own.hover(layout, at + 1)).toEqual([
-      `catches: NotFoundError (via <UserPage> → useUser) | ParseError (via <SettingsPage> → readSettings) | others not known (from useParams: react-router-dom: no readable source)\n\n${NOT_CAUGHT}`,
+      `catches: NotFoundError (via <UserPage> → useUser) | ParseError (via <SettingsPage> → readSettings) | others not known (from useParams: react-router-dom: its errors are not stated)\n\n${NOT_CAUGHT}`,
     ]);
   });
 });
@@ -221,7 +248,7 @@ describe("errors: JSX held in a variable", () => {
 
   it("is placed where a const is rendered", () => {
     expect(hoverIn("function ProfilePanel")).toEqual([
-      `catches: NotFoundError (via <UserPage> → useUser) | others not known (from useParams: react-router-dom: no readable source)\n\n${NOT_CAUGHT}`,
+      `catches: NotFoundError (via <UserPage> → useUser) | others not known (from useParams: react-router-dom: its errors are not stated)\n\n${NOT_CAUGHT}`,
     ]);
   });
 

@@ -34,6 +34,13 @@ export type ProgramRecord = {
    * filled while the run that built the program asks for them.
    */
   readonly reads: Record<string, string>;
+  /** The package modules the own files import (`importedModules`), sorted. */
+  readonly imports: readonly string[];
+  /**
+   * What the config's `facts` keys resolve to in the program (`ProjectUnit.factKeys`), as JSON,
+   * by a digest of the facts: filled while the run that asks for them has the program.
+   */
+  readonly facts: Record<string, string>;
 };
 
 export function isQueryKind(value: unknown): value is QueryKind {

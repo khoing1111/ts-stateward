@@ -2,7 +2,8 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ruleIds } from "./severity.js";
 import type { Config } from "./types.js";
-import { renamedRule } from "./renamed.js";
+import { removedOf, renamedRule, renamesOf } from "./renamed.js";
+import type { Renames } from "./renamed.js";
 
 export const ROLLOUT_FILE = "stateward.rollout.json";
 const ROLLOUT_VERSION = 1;
@@ -46,7 +47,13 @@ function broken(file: string, why: string, fix: string): RolloutError {
 
 const REPAIR = "fix it, or delete it to start again with `stateward next`";
 
-function parseEnabled(text: string, file: string, known: ReadonlySet<string>): readonly string[] {
+function parseEnabled(
+  text: string,
+  file: string,
+  known: ReadonlySet<string>,
+  renames: Renames,
+  removed: ReadonlySet<string>,
+): readonly string[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -72,8 +79,10 @@ function parseEnabled(text: string, file: string, known: ReadonlySet<string>): r
   const seen = new Set<string>();
   const kept: string[] = [];
   for (const listed of enabled) {
+    // A removed rule turns nothing on; the next write leaves it out.
+    if (!known.has(listed) && removed.has(listed)) continue;
     // A renamed rule is read under its new id; the next write saves that one.
-    const id = known.has(listed) ? listed : (renamedRule(listed) ?? listed);
+    const id = known.has(listed) ? listed : (renamedRule(renames, listed) ?? listed);
     if (!known.has(id)) {
       throw broken(
         file,
@@ -104,7 +113,13 @@ export function readRollout(config: Config): readonly string[] {
       { cause: error },
     );
   }
-  return parseEnabled(text, file, new Set(ruleIds(config.plugins)));
+  return parseEnabled(
+    text,
+    file,
+    new Set(ruleIds(config.plugins)),
+    renamesOf(config.plugins),
+    removedOf(config.plugins),
+  );
 }
 
 /**

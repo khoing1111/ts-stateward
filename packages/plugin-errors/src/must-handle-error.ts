@@ -5,12 +5,12 @@ import { catchName, className } from "./inference/format.js";
 import { summarizeOnce } from "./inference/project.js";
 import { analyse, evaluated, relation } from "./inference/solve.js";
 import type { Analysis, FunctionEntry, Thrown } from "./inference/solve.js";
-import { ANONYMOUS, classIdOf } from "./inference/summarize.js";
+import { ANONYMOUS, errorClassIdOf } from "./inference/summarize.js";
 import { each, fieldsOf, isString, spanOf } from "./inference/summary.js";
 import type { Effect, Handler, Leaf, Span, ThrowsSummary } from "./inference/summary.js";
 import { throwsOf } from "./react/boundaries.js";
 import { stripParentheses } from "./syntax.js";
-import { fitted, oneLine, shorten, withExample } from "./text.js";
+import { fitted, shorten, withExample } from "./text.js";
 
 /** The group the rule belongs to in the docs and in `stateward status`. */
 export const GROUP = "callers";
@@ -226,7 +226,7 @@ function errorHelperOf(
     const variable = declared.name.text;
     const named = instanceofNames(first.expression, variable);
     if (named === undefined || throwsVariable(first.thenStatement, variable)) continue;
-    const classes = named.map((one) => classIdOf(types, one));
+    const classes = named.map((one) => errorClassIdOf(types, one));
     if (classes.some((one) => one === undefined)) return undefined;
     return { id, parameter, classes: classes.filter((one) => one !== undefined) };
   }
@@ -285,7 +285,7 @@ function summarizeMustHandle(ctx: FileContext): MustHandleFacts {
         tags.push({
           id: symbol.id,
           name: symbol.name,
-          how: oneLine(ts.getTextOfJSDocComment(tag.comment) ?? ""),
+          how: (ts.getTextOfJSDocComment(tag.comment) ?? "").replace(/\s+/g, " ").trim(),
           at: spanOfNode(tag),
         });
       } else if (tag !== undefined) {

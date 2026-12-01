@@ -1,4 +1,5 @@
 import type ts from "@stateward/core/typescript";
+import { codeOnOneLine } from "@stateward/core";
 
 /** The node's text with all whitespace removed: two spellings of one expression compare equal. */
 export function compactText(node: ts.Node, sourceFile: ts.SourceFile): string {
@@ -7,7 +8,7 @@ export function compactText(node: ts.Node, sourceFile: ts.SourceFile): string {
 
 /** The node's text on one line, for showing in a message or inserting in code. */
 export function oneLineText(node: ts.Node, sourceFile: ts.SourceFile): string {
-  return node.getText(sourceFile).replace(/\s+/g, " ").trim();
+  return codeOnOneLine(node.getText(sourceFile));
 }
 
 /** `undefined` and `null` first (they are the cases easiest to overlook), the rest as they came. */
@@ -45,11 +46,6 @@ export function shorten(text: string, max: number): string {
   return `${text.slice(0, max - 1)}…`;
 }
 
-/** The text on one line: all whitespace becomes a single space. */
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
 /**
  * Builds a message whose inserted subjects (names, code) are shown whole, on one line: a
  * developer's name is never cut. A headline that is longer than the limit because of its names is
@@ -57,7 +53,7 @@ function oneLine(text: string): string {
  * labels are not cut (use `listItems`).
  */
 export function fitted(build: (cut: (text: string) => string) => string): string {
-  return build(oneLine);
+  return build(codeOnOneLine);
 }
 
 /**
@@ -69,7 +65,7 @@ export function fittedOneOf(
   wordings: readonly ((cut: (text: string) => string) => string)[],
 ): string {
   for (const build of wordings.slice(0, -1)) {
-    const text = build(oneLine);
+    const text = build(codeOnOneLine);
     if (text.length <= max) return text;
   }
   const fallback = wordings.at(-1);

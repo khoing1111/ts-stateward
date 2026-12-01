@@ -1,13 +1,6 @@
 import ts from "@stateward/core/typescript";
 import type { FileContext } from "@stateward/core";
-import {
-  DEPENDENCY_HOOKS,
-  calleeName,
-  isReactCall,
-  reactName,
-  unwrapped,
-  usesCompiler,
-} from "./react.js";
+import { DEPENDENCY_HOOKS, calleeName, isReactCall, reactName, unwrapped } from "./react.js";
 import { shorten } from "./text.js";
 import {
   MAX_PATH,
@@ -66,7 +59,7 @@ export type Dependency = {
 };
 
 export type FileSummary = {
-  /** The project uses the React Compiler: values are memoized for it, nothing is reported. */
+  /** The config says the React Compiler builds the project (`reactCompiler`): values are memoized for it, nothing is reported. */
   compiled: boolean;
   functions: FunctionFact[];
   dependencies: Dependency[];
@@ -251,6 +244,7 @@ export function summarizeFile(
   ctx: FileContext,
   stableHooks: readonly string[] = [],
   stableFunctions: readonly string[] = [],
+  compiled = false,
 ): FileSummary {
   const { sourceFile, types } = ctx;
   const scopes = new Map<ts.Node, RenderScope>();
@@ -337,5 +331,5 @@ export function summarizeFile(
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return { compiled: usesCompiler(types, ctx.file), functions, dependencies };
+  return { compiled, functions, dependencies };
 }

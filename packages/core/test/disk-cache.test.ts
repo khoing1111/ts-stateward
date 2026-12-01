@@ -1,10 +1,20 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDiskCache } from "../src/internal.js";
+import { KEEP_RUNS, useKey } from "../src/cache.js";
+import type { Finding } from "../src/types.js";
 
 let dir = "";
 
@@ -131,6 +141,82 @@ describe("the results cache on disk", () => {
       const { disk, calls } = failing(["ENOENT"]);
       expect(disk.save()?.message).toContain("ENOENT");
       expect(calls).toHaveLength(1);
+    });
+  });
+
+  describe("its size", () => {
+    const finding = (message: string): Finding => ({
+      kind: "unknown",
+      ruleId: "demo/rule",
+      message,
+      hint: "",
+      location: { file: "a.ts", start: 0, end: 0 },
+    });
+
+    function checkFile(): string {
+      const file = readdirSync(dir).find((name) => /^check-[0-9a-f]+\.json$/.test(name));
+      return file === undefined ? "" : path.join(dir, file);
+    }
+
+    it("stays within the limit when the results are larger, without throwing, and reads back", () => {
+      const limit = 1024 * 1024;
+      const disk = openDiskCache(dir, PROJECT, CONFIG, limit, IMPLEMENTATION);
+      useKey(disk.cache, "rule");
+      // About 3 MB of results: more than the limit, so the files sorted last are left out.
+      for (let i = 0; i < 300; i += 1) {
+        disk.cache.files.set(`src/${String(i).padStart(3, "0")}.ts`, {
+          fingerprint: "f",
+          rules: new Map([["rule", { findings: [finding("x".repeat(10_000))] }]]),
+          reads: new Map(),
+        });
+      }
+      disk.cache.changed = true;
+      expect(disk.save()).toBeUndefined();
+      expect(statSync(checkFile()).size).toBeLessThanOrEqual(limit);
+      const read = openDiskCache(dir, PROJECT, CONFIG, limit, IMPLEMENTATION).cache;
+      expect(read.files.size).toBeGreaterThan(50);
+      expect(read.files.size).toBeLessThan(300);
+      expect(read.files.has("src/000.ts")).toBe(true);
+    });
+
+    it("does not read a file past the limit, which an older version may have written", () => {
+      const disk = openDiskCache(dir, PROJECT, CONFIG, 1e9, IMPLEMENTATION);
+      disk.cache.files.set("a.ts", {
+        fingerprint: "f".repeat(5000),
+        rules: new Map(),
+        reads: new Map(),
+      });
+      disk.cache.changed = true;
+      expect(disk.save()).toBeUndefined();
+      expect(openDiskCache(dir, PROJECT, CONFIG, 1e9, IMPLEMENTATION).cache.files.size).toBe(1);
+      expect(openDiskCache(dir, PROJECT, CONFIG, 1000, IMPLEMENTATION).cache.files.size).toBe(0);
+    });
+
+    it("drops the results of rules and analyses no recent run used", () => {
+      const first = openDiskCache(dir, PROJECT, CONFIG, 1e9, IMPLEMENTATION);
+      const rules = new Map([
+        ["old", { findings: [finding("old")] }],
+        ["kept", { findings: [finding("kept")] }],
+      ]);
+      first.cache.files.set("a.ts", { fingerprint: "f", rules, reads: new Map() });
+      first.cache.analyses.set("old", { inputs: "i", fingerprint: "p" });
+      first.cache.projects.set("old", { inputs: "i", findings: [] });
+      useKey(first.cache, "old");
+      useKey(first.cache, "kept");
+      first.cache.changed = true;
+      expect(first.save()).toBeUndefined();
+      // Later runs use only "kept": after KEEP_RUNS of them, "old" goes.
+      for (let run = 0; run < KEEP_RUNS; run += 1) {
+        const next = openDiskCache(dir, PROJECT, CONFIG, 1e9, IMPLEMENTATION);
+        expect(next.cache.files.get("a.ts")?.rules.has("old")).toBe(true);
+        useKey(next.cache, "kept");
+        next.cache.changed = true;
+        expect(next.save()).toBeUndefined();
+      }
+      const last = openDiskCache(dir, PROJECT, CONFIG, 1e9, IMPLEMENTATION).cache;
+      expect([...(last.files.get("a.ts")?.rules.keys() ?? [])]).toEqual(["kept"]);
+      expect(last.analyses.size).toBe(0);
+      expect(last.projects.size).toBe(0);
     });
   });
 });

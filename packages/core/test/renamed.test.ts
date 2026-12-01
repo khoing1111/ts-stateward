@@ -11,13 +11,15 @@ import {
   readRollout,
   renamedIdsIn,
   renamedRule,
+  renamesOf,
 } from "../src/internal.js";
 import type { Config, Plugin, Rule } from "../src/internal.js";
 
 /*
  * 1.2 renamed two rules so that their names say what is wrong. An old id keeps working, with a
  * warning: in the config, in ignore comments, and in the rollout and baseline files. The plugin
- * here stands in for the unions pack: core knows ids only.
+ * here stands in for the unions pack, which declares its renamed ids (`Plugin.renamed`): core
+ * keeps none.
  */
 
 class RenamedTestError extends Error {
@@ -51,6 +53,10 @@ const unionsPack: Plugin = {
   name: "unions",
   description: "unions",
   rules: { "non-exhaustive-switch": switches },
+  renamed: {
+    "unions/default-hides-cases": "unions/non-exhaustive-switch",
+    "unions/tag-does-not-discriminate": "unions/ambiguous-discriminant",
+  },
 };
 const plugins = [unionsPack];
 const OLD = "unions/default-hides-cases";
@@ -85,10 +91,24 @@ const SWITCH =
   "export function f(x: 1 | 2): number {\n  switch (x) {\n    default:\n      return 0;\n  }\n}\n";
 
 describe("the rename table", () => {
-  it("knows the two rules 1.2 renamed", () => {
-    expect(renamedRule(OLD)).toBe(NOW);
-    expect(renamedRule("unions/tag-does-not-discriminate")).toBe("unions/ambiguous-discriminant");
-    expect(renamedRule(NOW)).toBeUndefined();
+  it("holds the renamed ids the loaded packs declare", () => {
+    const renames = renamesOf(plugins);
+    expect(renamedRule(renames, OLD)).toBe(NOW);
+    expect(renamedRule(renames, "unions/tag-does-not-discriminate")).toBe(
+      "unions/ambiguous-discriminant",
+    );
+    expect(renamedRule(renames, NOW)).toBeUndefined();
+    expect(renamedRule(renamesOf([]), OLD)).toBeUndefined();
+  });
+
+  it("checks the shape of a pack's renamed ids", () => {
+    const broken = parseConfig(
+      { plugins: [{ ...unionsPack, renamed: { "default-hides-cases": NOW } }] },
+      "/w",
+    );
+    expect(broken.ok ? [] : broken.errors).toEqual([
+      'plugin "unions": renamed "default-hides-cases" must map a rule id to a rule id ("<plugin>/<rule>")',
+    ]);
   });
 });
 
@@ -123,11 +143,17 @@ describe("a config that names an old id", () => {
   it("follows a rule that moved to another pack, and says so when that pack is missing", () => {
     const moved = "react/provider-value-changes-every-render";
     const now = "react-context/provider-value-changes-every-render";
-    const reactPack: Plugin = { name: "react", description: "react", rules: {} };
+    const reactPack: Plugin = {
+      name: "react",
+      description: "react",
+      rules: {},
+      renamed: { [moved]: now },
+    };
     const contextPack: Plugin = {
       name: "react-context",
       description: "react-context",
       rules: { "provider-value-changes-every-render": switches },
+      renamed: { [moved]: now },
     };
     const both = parseConfig(
       { plugins: [reactPack, contextPack], rules: { [moved]: "off" } },
@@ -222,11 +248,18 @@ describe("renamedIdsIn", () => {
       "};",
     ].join("\n");
     expect(
-      renamedIdsIn(text).map((place) => [
-        text.slice(place.start, place.end),
-        place.now,
-        place.line,
-      ]),
+      renamedIdsIn(
+        renamesOf([
+          unionsPack,
+          {
+            name: "records",
+            description: "records",
+            rules: {},
+            renamed: { "records/table-type-too-loose": "records/ambiguous-table" },
+          },
+        ]),
+        text,
+      ).map((place) => [text.slice(place.start, place.end), place.now, place.line]),
     ).toEqual([
       ["records/table-type-too-loose", "records/ambiguous-table", 2],
       ["unions/default-hides-cases", "unions/non-exhaustive-switch", 3],

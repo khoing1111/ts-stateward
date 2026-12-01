@@ -17,14 +17,20 @@ function phaseLine(name: string, value: number, total: number, note = ""): strin
   return `  ${name.padEnd(22)}${ms(value).padStart(11)}${share(value, total).padStart(8)}${note === "" ? "" : `  ${note}`}`;
 }
 
+/** A rule's own work: its time without the shared type checking it was the first to ask for. */
+const ownMs = (cost: RuleCost): number => cost.ms - cost.firstTypeMs;
+
 function ruleLine(cost: RuleCost, total: number): string {
+  // A project rule's file side is where it asks type questions, so the shared part comes off it.
   const split =
-    cost.kind === "project" ? ` (summarize ${ms(cost.fileMs)}, check ${ms(cost.projectMs)})` : "";
+    cost.kind === "project"
+      ? ` (summarize ${ms(cost.fileMs - cost.firstTypeMs)}, check ${ms(cost.projectMs)})`
+      : "";
   const reused = cost.reused > 0 ? `, ${String(cost.reused)} from the cache` : "";
   return [
-    ms(cost.ms).padStart(11),
-    share(cost.ms, total).padStart(7),
-    ms(cost.typeMs).padStart(11),
+    ms(ownMs(cost)).padStart(11),
+    share(ownMs(cost), total).padStart(7),
+    ms(cost.typeMs - cost.firstTypeMs).padStart(11),
     megabytes(cost.allocatedBytes).padStart(11),
     `  ${cost.ruleId}${split}; ${String(cost.files)} files${reused}`,
   ].join("");
@@ -41,13 +47,27 @@ export function formatTiming(
   peakBytes: number,
 ): string {
   const total = run.totalMs;
-  const ruleMs = run.rules.reduce((sum, cost) => sum + cost.ms, 0);
+  const ruleMs = run.rules.reduce((sum, cost) => sum + ownMs(cost), 0);
+  const rules = [...run.rules].sort(
+    (a, b) => ownMs(b) - ownMs(a) || (a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0),
+  );
   const lines = [
     "",
     `Timing (the check took ${ms(total)}; peak memory ${megabytes(peakBytes)}):`,
     phaseLine("building programs", run.programMs, total, "parsing and binding"),
-    phaseLine("rules", ruleMs, total),
-    phaseLine("  in type questions", run.typeMs, total, "the type checking the rules ask for"),
+    phaseLine(
+      "type checking",
+      run.firstTypeMs,
+      total,
+      "the first answer to each type question, shared by every rule",
+    ),
+    phaseLine("rules", ruleMs, total, "their own work"),
+    phaseLine(
+      "  in type questions",
+      run.typeMs - run.firstTypeMs,
+      total,
+      "asked again, answered from what was checked",
+    ),
     phaseLine("fingerprints", run.fingerprintMs, total, "for the results cache"),
     phaseLine("stated values", run.ledgerMs, total, "finding every use of each stated value"),
     phaseLine("other", run.otherMs, total, "syntax, imports, ignores, sorting"),
@@ -55,12 +75,13 @@ export function formatTiming(
       ? []
       : [`  ${"trying fixes".padEnd(22)}${ms(fixTrialsMs).padStart(11)}  after the check`]),
     "",
-    "Rules by time. share: of the whole check's time. type: of the rule's time, in type questions;",
-    "the first rule to ask about a file's types pays for checking them, and the rules after it reuse",
-    "that, so turning it off saves less than its line says. allocated: memory the rule allocated",
-    "while it ran, summed (most of it freed again), not memory it holds.",
+    "Rules by their own time, without the shared type checking. share: of the whole check's time.",
+    "type: the part of the rule's time in type questions asked before. Turning a rule off saves its",
+    "line, and part of the type checking when no other rule asks the same questions.",
+    "allocated: memory the rule allocated while it ran, summed (most of it freed again), not memory",
+    "it holds.",
     `${"time".padStart(11)}${"share".padStart(7)}${"type".padStart(11)}${"allocated".padStart(11)}  rule`,
-    ...run.rules.map((cost) => ruleLine(cost, total)),
+    ...rules.map((cost) => ruleLine(cost, total)),
   ];
   return `${lines.join("\n")}\n`;
 }

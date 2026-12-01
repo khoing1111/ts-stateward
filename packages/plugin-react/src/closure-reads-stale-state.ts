@@ -11,7 +11,14 @@ import {
   type Effect,
   type StateBinding,
 } from "./effects.js";
-import { reactName, calleeName, unwrapped } from "./react.js";
+import {
+  reactName,
+  calleeName,
+  globalCallName,
+  packageGlobalCall,
+  packageGlobalUnknown,
+  unwrapped,
+} from "./react.js";
 import { fitted } from "./text.js";
 
 const EXPLAIN = `# react/closure-reads-stale-state
@@ -56,9 +63,11 @@ The interval keeps the function it was given for as long as it runs, and that fu
 
 When the effect's or callback's dependencies are not written as an array in the call, which render's value the function keeps is not known, and the rule lists the place as not checked. Write the array in the call.
 
+A \`setInterval\` or \`setTimeout\` that a package's types declare as a global is not the platform's until the config's \`platform\` lists the package; until then the place is listed as not checked, with the line to add.
+
 ## What it does not catch
 
-It reports a setter called with an expression that reads its own state (\`setCount(count + 1)\`, \`setItems([...items, item])\`, \`setFilters({ ...filters, page })\`), inside a function that outlives its render: the callback of \`setInterval\` or \`setTimeout\` started in an effect whose dependencies do not list the state (or an interval started anywhere else); a listener added in such an effect with \`addEventListener\`, \`on\`, \`once\`, \`subscribe\` or \`addListener\`; or a \`useCallback\` whose dependencies do not list the state. It is silent on:
+It reports a setter called with an expression that reads its own state (\`setCount(count + 1)\`, \`setItems([...items, item])\`, \`setFilters({ ...filters, page })\`), inside a function that outlives its render: the callback of \`setInterval\` or \`setTimeout\` started in an effect whose dependencies do not list the state (or an interval started anywhere else); a listener added in such an effect with the platform's \`addEventListener\` or a method listed in \`listenerMethods\` (none by default: a method's name does not say that it keeps the function); or a \`useCallback\` whose dependencies do not list the state. It is silent on:
 
 - a plain event handler written in JSX (\`onClick={() => setCount(count + 1)}\`): React makes a new one on every render;
 - a \`setTimeout\` started in an event handler: it runs once, soon after the click;
@@ -73,15 +82,15 @@ It stays on with the React Compiler: the compiler memoizes values, but it does n
 
 \`\`\`ts
 rules: { "react/closure-reads-stale-state": "off" } // or "error"
-rules: { "react/closure-reads-stale-state": ["warning", { listenerMethods: ["addEventListener", "on", "listen"] }] } // your event bus
+rules: { "react/closure-reads-stale-state": ["warning", { listenerMethods: ["on", "listen"] }] } // your event bus
 \`\`\`
 `;
 
 const OPTIONS = {
   listenerMethods: option.strings({
-    default: ["addEventListener", "on", "once", "subscribe", "addListener"],
+    default: [],
     description:
-      "Methods that keep a function to call later, like a listener (add your event bus's `listen`…).",
+      "Methods of your code or a package that keep a function to call later, like a listener (`on`, `subscribe`, your event bus's `listen`…). The platform's `addEventListener` is always read.",
   }),
 };
 
@@ -94,19 +103,29 @@ type Holder = {
   deps: readonly ts.Expression[] | "none" | "unreadable" | "outside";
 };
 
-/** What a call registers: `setInterval(…)`, `window.setTimeout(…)`, `socket.on(…)`; else undefined. */
-function registrar(call: ts.CallExpression, listeners: readonly string[]): Kind | undefined {
+/** A timer another package declares holds the set: it may not be the platform's timer. */
+type PackageTimer = { kind: "package-timer"; timer: { name: string; packages: readonly string[] } };
+
+const TIMERS: ReadonlySet<string> = new Set(["setInterval", "setTimeout"]);
+
+/**
+ * What a call registers: the platform's `setInterval(…)` and `setTimeout(…)` (also as
+ * `window.setTimeout`), the platform's `addEventListener`, or a method the `listenerMethods` option
+ * lists (`socket.on(…)`); else undefined. The platform's are read from their declarations.
+ */
+function registrar(
+  types: TypeQueries,
+  call: ts.CallExpression,
+  listeners: readonly string[],
+): Kind | undefined {
+  const timer = globalCallName(types, call);
+  if (timer === "setInterval") return "interval";
+  if (timer === "setTimeout") return "timeout";
   const callee = unwrapped(call.expression);
-  if (ts.isIdentifier(callee)) {
-    if (callee.text === "setInterval") return "interval";
-    return callee.text === "setTimeout" ? "timeout" : undefined;
-  }
   if (!ts.isPropertyAccessExpression(callee)) return undefined;
-  const owner = unwrapped(callee.expression);
-  const global = ts.isIdentifier(owner) && ["window", "globalThis", "self"].includes(owner.text);
-  if (global && callee.name.text === "setInterval") return "interval";
-  if (global && callee.name.text === "setTimeout") return "timeout";
-  return listeners.includes(callee.name.text) ? "listener" : undefined;
+  const method = callee.name.text;
+  if (method === "addEventListener" && types.isPlatformName(callee.name)) return "listener";
+  return listeners.includes(method) ? "listener" : undefined;
 }
 
 /** The call that receives a function: directly as an argument, or by the name it was declared with. */
@@ -133,7 +152,9 @@ function receiver(
     if (found !== undefined) return;
     if (
       ts.isCallExpression(node) &&
-      (registrar(node, listeners) !== undefined || isUseCallback(types, node)) &&
+      (registrar(types, node, listeners) !== undefined ||
+        isUseCallback(types, node) ||
+        packageGlobalCall(types, node, TIMERS, undefined) !== undefined) &&
       node.arguments.some((argument) => {
         const value = unwrapped(argument);
         return ts.isIdentifier(value) && types.symbolAt(value)?.id === id;
@@ -158,7 +179,8 @@ function holderOf(
   call: ts.CallExpression,
   effects: readonly Effect[],
   listeners: readonly string[],
-): Holder | undefined {
+  ownPackage: string | undefined,
+): Holder | PackageTimer | undefined {
   let owner: ts.Node = call;
   for (let current = call.parent; !ts.isSourceFile(current); current = current.parent) {
     if (isFunctionNode(current)) owner = current;
@@ -180,8 +202,12 @@ function holderOf(
               : "unreadable",
       };
     }
-    const kind = registrar(through, listeners);
-    if (kind === undefined) continue;
+    const kind = registrar(types, through, listeners);
+    if (kind === undefined) {
+      const timer = packageGlobalCall(types, through, TIMERS, ownPackage);
+      if (timer !== undefined) return { kind: "package-timer", timer };
+      continue;
+    }
     const effect = effects.find(
       (candidate) => through.pos >= candidate.callback.pos && through.end <= candidate.callback.end,
     );
@@ -302,6 +328,7 @@ export const closureReadsStaleState = defineRule({
   check(ctx) {
     const { sourceFile, types } = ctx;
     const effects = effectsIn(types, sourceFile);
+    const ownPackage = types.packageOf(ctx.file);
     const visit = (node: ts.Node): void => {
       const set = setterCall(types, node);
       const argument = set?.call.arguments[0];
@@ -312,9 +339,17 @@ export const closureReadsStaleState = defineRule({
           ts.isArrowFunction(value) || ts.isFunctionExpression(value) || ts.isIdentifier(value)
             ? undefined
             : readsState(types, argument, binding)
-              ? holderOf(types, call, effects, ctx.options.listenerMethods)
+              ? holderOf(types, call, effects, ctx.options.listenerMethods, ownPackage)
               : undefined;
-        if (holder !== undefined && holder.deps !== "none") {
+        if (holder?.kind === "package-timer") {
+          ctx.unknown({
+            ...packageGlobalUnknown(
+              holder.timer,
+              `whether \`${binding.state}\` is a value from an old render`,
+            ),
+            node: call,
+          });
+        } else if (holder !== undefined && holder.deps !== "none") {
           if (holder.deps === "unreadable") {
             ctx.unknown({
               message: fitted(

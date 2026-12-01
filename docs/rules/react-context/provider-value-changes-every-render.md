@@ -24,8 +24,10 @@ warning[react-context/provider-value-changes-every-render]: `ThemeContext` value
   |
 8 |   return <ThemeContext.Provider value={{ theme, setTheme }}>{children}</ThemeContext.Provider>;
   |                                        ^^^^^^^^^^^^^^^^^^^
-  = fix: wrap it in `useMemo` and pass that:
-        const themeValue = useMemo(() => ({ theme, setTheme }), [theme, setTheme]);
+  = fix: one of
+      - wrap it in `useMemo` and pass that:
+            const themeValue = useMemo(() => ({ theme, setTheme }), [theme, setTheme]);
+      - or, if the React Compiler compiles this file, set `reactCompiler: true`
   = docs: stateward explain react-context/provider-value-changes-every-render
 ```
 
@@ -57,7 +59,7 @@ It reads `<Ctx.Provider value={…}>`, and `<Ctx value={…}>` for a context fro
 - a value from a hook of the project (`value={useCartState()}`);
 - a value built from a prop the parent passes inline (`<ThemeProvider onChange={() => …}>`): the rule reads one file at a time, and those props are the parent's;
 - `<Ctx value>` for a context made by a helper other than React's `createContext`: only its `<Ctx.Provider>` form is recognised;
-- apps built with the React Compiler (`babel-plugin-react-compiler` or `react-compiler-runtime` in the nearest `package.json`), which keeps the value stable. A context stated `Stable` is still checked there.
+- apps built with the React Compiler, when the `reactCompiler` option says so: the compiler keeps the value stable. stateward does not guess it from `package.json`, since a dependency does not say that the compiler builds a given file. A context stated `Stable` is still proven from the code, since the compiler can skip a component.
 
 ## Getting the best from it
 
@@ -95,5 +97,6 @@ Options, set as `rules: { "react-context/provider-value-changes-every-render": [
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `ignore` | list of strings | `[]` | Contexts (names or globs) whose readers are few or cheap, so a new value each render is fine. Not for a context stated `Stable`: it is always checked. |
+| `reactCompiler` | boolean | `false` | The React Compiler builds this project: it memoizes a value written in the render, so a Provider's value keeps its identity and is not reported. A context stated `Stable` is still proven from the code. stateward does not read the build config. |
 
 Core rule: error under `recommended` and `strict`. Group: `react-context/providers`.

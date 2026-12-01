@@ -1,7 +1,6 @@
 import { saveUser, toast, useDeletePlanMutation, useSaveSettingsMutation } from "./api.js";
-import type { Result, Settings } from "./api.js";
+import type { Settings } from "./api.js";
 
-declare function isOk<T, E>(result: Result<T, E>): result is { ok: true; value: T };
 declare function refreshList(): Promise<void>;
 // react-query's `mutateAsync` rejects on failure: a plain promise, no `unwrap()`.
 declare function mutateAsync(id: string): Promise<void>;
@@ -44,12 +43,6 @@ export function useCleanForms(id: string, setOpen: (open: boolean) => void) {
     toast.success(`Saved ${data?.theme ?? ""}`);
   }
 
-  async function guarded(name: string): Promise<void> {
-    const saved = await saveUser(name);
-    if (!isOk(saved)) return;
-    setOpen(false);
-  }
-
   async function bothPaths(values: Settings): Promise<void> {
     const result = await saveSettings(values);
     if (result.error) toast.error("Could not save");
@@ -86,7 +79,6 @@ export function useCleanForms(id: string, setOpen: (open: boolean) => void) {
     narrowed,
     earlyReturn,
     destructured,
-    guarded,
     bothPaths,
     passedOn,
     rejects,

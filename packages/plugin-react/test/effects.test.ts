@@ -14,7 +14,7 @@ const findings = (dir: string, addons: readonly string[] = RACE): Shown[] =>
 const ofRule = (rule: string, dir: string = EFFECTS): Shown[] =>
   findings(dir).filter((finding) => finding.rule === `react/${rule}`);
 
-const expected: Shown[] = [
+const subscriptions: Shown[] = [
   {
     rule: "react/effect-missing-cleanup",
     severity: "warning",
@@ -39,19 +39,22 @@ const expected: Shown[] = [
     rule: "react/effect-missing-cleanup",
     severity: "warning",
     file: "ChatRoom.tsx",
-    at: "new WebSocket(url)",
-    message: "effect opens a `WebSocket` and never closes it",
-    hint: "close it in the cleanup: `return () => socket.close();`",
+    at: "bus.on(event, onEvent)",
+    message: "`bus.on(…)` returns an unsubscribe function that the effect never calls",
+    hint: "keep it (`const unsubscribe = bus.on(…)`) and call it in the cleanup: `unsubscribe();`",
     notes: [],
     fixes: [],
   },
+];
+
+const expected: Shown[] = [
   {
     rule: "react/effect-missing-cleanup",
     severity: "warning",
     file: "ChatRoom.tsx",
-    at: "bus.on(event, onEvent)",
-    message: "`bus.on(…)` returns an unsubscribe function that the effect never calls",
-    hint: "keep it (`const unsubscribe = bus.on(…)`) and call it in the cleanup: `unsubscribe();`",
+    at: "new WebSocket(url)",
+    message: "effect opens a `WebSocket` and never closes it",
+    hint: "close it in the cleanup: `return () => socket.close();`",
     notes: [],
     fixes: [],
   },
@@ -230,7 +233,8 @@ const compiled: Shown[] = [
     file: "Profile.tsx",
     at: "setUser(await fetchUser(userId))",
     message: "response race: an answer for an old `userId` can overwrite a newer one",
-    hint: "load it with `useQuery` from @tanstack/react-query, which drops late responses, or ignore them (check `ignore` before `setUser` once it answers):\n    let ignore = false;\n    return () => { ignore = true; };",
+    // The hint names no package: a dependency in package.json does not say what a file uses.
+    hint: "ignore a response that arrives after the effect is cleaned up (check `ignore` before `setUser` once it answers):\n    let ignore = false;\n    return () => { ignore = true; };",
     notes: ["Profile.tsx: fetchUser(userId): the request that can answer late"],
     fixes: [],
   },
@@ -275,6 +279,24 @@ describe("react/effect-missing-cleanup: a chat subscription, window resize, time
       ofRule("effect-missing-cleanup").filter((finding) => finding.severity !== "unknown"),
     ).toEqual(byRule("effect-missing-cleanup"));
   });
+  it("reads a method as a subscription only when `subscribeMethods` lists it, and takes another method of the same object with the same arguments as its end", () => {
+    const listed = shown(
+      EFFECTS,
+      check(
+        EFFECTS,
+        { "react/effect-missing-cleanup": ["warning", { subscribeMethods: ["subscribe", "on"] }] },
+        [plugin],
+        RACE,
+      ),
+    ).filter(
+      (finding) =>
+        finding.rule === "react/effect-missing-cleanup" &&
+        finding.severity !== "unknown" &&
+        !finding.at.startsWith("new "),
+    );
+    // `BusListener` ends `bus.on(event, onEvent)` with `bus.off(event, onEvent)`: not reported.
+    expect(listed.filter((finding) => finding.file === "ChatRoom.tsx")).toEqual(subscriptions);
+  });
   it("is not checked (info) when the cleanup hands the id to a function in another module", () => {
     expect(findings(EFFECTS).filter((finding) => finding.severity === "unknown")).toEqual(
       notChecked,
@@ -288,7 +310,7 @@ describe("react/effect-response-race: a profile card and a search box", () => {
     // guesses only a write after an await with a prop or route parameter in the dependencies.
     expect(ofRule("effect-response-race")).toEqual([]);
   });
-  it("suggests the project's data-fetching hook, and stays on with the React Compiler, like the whole group", () => {
+  it("stays on with the React Compiler, like the whole group, and names no data-fetching package", () => {
     expect(findings(QUERY)).toEqual(compiled);
   });
 });
