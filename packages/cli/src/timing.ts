@@ -17,21 +17,20 @@ function phaseLine(name: string, value: number, total: number, note = ""): strin
   return `  ${name.padEnd(22)}${ms(value).padStart(11)}${share(value, total).padStart(8)}${note === "" ? "" : `  ${note}`}`;
 }
 
-/** A rule's own work: its time without the shared type checking it was the first to ask for. */
-const ownMs = (cost: RuleCost): number => cost.ms - cost.firstTypeMs;
+/** A rule's own work: its time outside type questions. */
+const ownMs = (cost: RuleCost): number => cost.ms - cost.typeMs;
 
 function ruleLine(cost: RuleCost, total: number): string {
-  // A project rule's file side is where it asks type questions, so the shared part comes off it.
+  // A project rule's file side is where it asks type questions, so they come off it.
   const split =
     cost.kind === "project"
-      ? ` (summarize ${ms(cost.fileMs - cost.firstTypeMs)}, check ${ms(cost.projectMs)})`
+      ? ` (summarize ${ms(cost.fileMs - cost.typeMs)}, check ${ms(cost.projectMs)})`
       : "";
   const reused = cost.reused > 0 ? `, ${String(cost.reused)} from the cache` : "";
   return [
     ms(ownMs(cost)).padStart(11),
     share(ownMs(cost), total).padStart(7),
-    ms(cost.typeMs - cost.firstTypeMs).padStart(11),
-    megabytes(cost.allocatedBytes).padStart(11),
+    ms(cost.typeMs).padStart(11),
     `  ${cost.ruleId}${split}; ${String(cost.files)} files${reused}`,
   ].join("");
 }
@@ -51,23 +50,21 @@ export function formatTiming(
   const rules = [...run.rules].sort(
     (a, b) => ownMs(b) - ownMs(a) || (a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0),
   );
+  const live =
+    run.liveHeapBytes === undefined
+      ? ""
+      : `; live heap after the files ${megabytes(run.liveHeapBytes)}`;
   const lines = [
     "",
-    `Timing (the check took ${ms(total)}; peak memory ${megabytes(peakBytes)}):`,
+    `Timing (the check took ${ms(total)}; peak memory ${megabytes(peakBytes)}${live}):`,
     phaseLine("building programs", run.programMs, total, "parsing and binding"),
     phaseLine(
-      "type checking",
-      run.firstTypeMs,
+      "type questions",
+      run.typeMs,
       total,
-      "the first answer to each type question, shared by every rule",
+      "the type checking the rules ask for, shared by every rule",
     ),
     phaseLine("rules", ruleMs, total, "their own work"),
-    phaseLine(
-      "  in type questions",
-      run.typeMs - run.firstTypeMs,
-      total,
-      "asked again, answered from what was checked",
-    ),
     phaseLine("fingerprints", run.fingerprintMs, total, "for the results cache"),
     phaseLine("stated values", run.ledgerMs, total, "finding every use of each stated value"),
     phaseLine("other", run.otherMs, total, "syntax, imports, ignores, sorting"),
@@ -75,12 +72,13 @@ export function formatTiming(
       ? []
       : [`  ${"trying fixes".padEnd(22)}${ms(fixTrialsMs).padStart(11)}  after the check`]),
     "",
-    "Rules by their own time, without the shared type checking. share: of the whole check's time.",
-    "type: the part of the rule's time in type questions asked before. Turning a rule off saves its",
-    "line, and part of the type checking when no other rule asks the same questions.",
-    "allocated: memory the rule allocated while it ran, summed (most of it freed again), not memory",
-    "it holds.",
-    `${"time".padStart(11)}${"share".padStart(7)}${"type".padStart(11)}${"allocated".padStart(11)}  rule`,
+    "peak memory: the most the process held, which follows its heap limit. live heap: what was",
+    "still in use after a full garbage collection once every file was checked.",
+    "Rules by their own time, outside type questions. share: of the whole check's time. type: the",
+    "rule's time in type questions; the first rule to ask a question pays for the type checking it",
+    "needs, and later rules reuse it. Turning a rule off saves its own time, and part of its type",
+    "time when no other rule asks the same questions.",
+    `${"time".padStart(11)}${"share".padStart(7)}${"type".padStart(11)}  rule`,
     ...rules.map((cost) => ruleLine(cost, total)),
   ];
   return `${lines.join("\n")}\n`;

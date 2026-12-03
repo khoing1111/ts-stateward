@@ -2,13 +2,12 @@ import ts from "@stateward/core/typescript";
 import { defineRule } from "@stateward/core";
 import type { FileContext, Fix, Json, Location, RelatedLocation } from "@stateward/core";
 import { catchName, className } from "./inference/format.js";
-import { summarizeOnce } from "./inference/project.js";
+import { THROWS_ANALYSIS } from "./inference/deps.js";
 import { analyse, evaluated, relation } from "./inference/solve.js";
 import type { Analysis, FunctionEntry, Thrown } from "./inference/solve.js";
 import { ANONYMOUS, errorClassIdOf } from "./inference/summarize.js";
 import { each, fieldsOf, isString, spanOf } from "./inference/summary.js";
-import type { Effect, Handler, Leaf, Span, ThrowsSummary } from "./inference/summary.js";
-import { throwsOf } from "./react/boundaries.js";
+import type { Effect, Handler, Leaf, Span } from "./inference/summary.js";
 import { stripParentheses } from "./syntax.js";
 import { fitted, shorten, withExample } from "./text.js";
 
@@ -129,10 +128,8 @@ type MustHandleFacts = {
   readonly passes: readonly Pass[];
 };
 
-export type MustHandleSummary = {
-  readonly throws: ThrowsSummary;
-  readonly mustHandle: MustHandleFacts;
-};
+/** The rule's summary of one file; the throws facts it solves with are `errors/throws`'s summaries. */
+export type MustHandleSummary = { readonly mustHandle: MustHandleFacts };
 
 const TAG = "mustHandle";
 
@@ -832,11 +829,14 @@ function report(met: Met, model: Model, out: Reporter): void {
   }
 }
 
-function modelOf(summaries: ReadonlyMap<string, Json>): {
+function modelOf(
+  summaries: ReadonlyMap<string, Json>,
+  throws: ReadonlyMap<string, Json>,
+): {
   model: Model;
   untracked: readonly Location[];
 } {
-  const analysis = analyse(throwsOf(summaries));
+  const analysis = analyse(throws);
   const tags = new Map<string, TagWhere>();
   const anchors = new Map<string, ReadonlyMap<number, Anchor>>();
   const helpers = new Map<string, ErrorHelper>();
@@ -870,12 +870,10 @@ export const mustHandleError = defineRule({
     listUnknowns: true,
     explain: EXPLAIN,
   },
-  summarize: (ctx): MustHandleSummary => ({
-    throws: summarizeOnce(ctx),
-    mustHandle: summarizeMustHandle(ctx),
-  }),
+  reads: [THROWS_ANALYSIS],
+  summarize: (ctx): MustHandleSummary => ({ mustHandle: summarizeMustHandle(ctx) }),
   check(summaries, ctx) {
-    const { model, untracked } = modelOf(summaries);
+    const { model, untracked } = modelOf(summaries, ctx.analysisSummaries(THROWS_ANALYSIS));
     for (const location of untracked) {
       ctx.unknown({
         message:

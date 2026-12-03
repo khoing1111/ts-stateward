@@ -1,11 +1,10 @@
 import { propagate } from "@stateward/core";
 import type { FileContext, Json, Location, StringListRecord } from "@stateward/core";
-import { summarizeOnce } from "../inference/project.js";
 import { analyse, evaluated } from "../inference/solve.js";
 import type { Analysis, Collected, Source } from "../inference/solve.js";
 import { className, unknownText } from "../inference/format.js";
 import { fieldsOf } from "../inference/summary.js";
-import type { Effect, ThrowsSummary } from "../inference/summary.js";
+import type { Effect } from "../inference/summary.js";
 import { ALL_GUARDS, type GuardSkips } from "./render-guards.js";
 import { LIBRARY_BOUNDARIES, readTree, summarizeTree } from "./tree.js";
 import type { BoundaryElement, TreeFunction, TreeRender, TreeSummary } from "./tree.js";
@@ -17,8 +16,11 @@ import type { BoundaryElement, TreeFunction, TreeRender, TreeSummary } from "./t
  * their errors.
  */
 
-/** The summary of the pack's React rules: the throws facts and the render tree of one file. */
-export type ReactSummary = { readonly throws: ThrowsSummary; readonly tree: TreeSummary };
+/**
+ * The summary of the pack's React rules: the render tree of one file. The throws facts they solve
+ * with it are the `errors/throws` analysis's summaries (`ProjectContext.analysisSummaries`).
+ */
+export type ReactSummary = { readonly tree: TreeSummary };
 
 /** The rules whose summaries hold a render tree; the first that ran is read. */
 export const TREE_RULES = [
@@ -29,7 +31,7 @@ export const TREE_RULES = [
 /**
  * The last file's trees by program, then by the boundaries the rule's config adds (as JSON): the
  * pack's two React rules summarize the same file one after the other. Only the last file is
- * kept, as in `summarizeOnce`.
+ * kept.
  */
 const last = new WeakMap<
   FileContext["types"],
@@ -52,7 +54,7 @@ export function summarizeReact(
     tree = summarizeTree(ctx, libraryBoundaries, skips);
     known.trees.set(key, tree);
   }
-  return { throws: summarizeOnce(ctx), tree };
+  return { tree };
 }
 
 /** What `nearest` answers for a render stateward cannot follow to where it is placed. */
@@ -102,23 +104,8 @@ export type Model = {
   catches(key: string): Omit<Own, "guarded"> & { readonly labels: ReadonlyMap<string, string> };
 };
 
-const models = new WeakMap<ReadonlyMap<string, Json>, Model>();
-const throwsMaps = new WeakMap<ReadonlyMap<string, Json>, ReadonlyMap<string, Json>>();
-
-/** The throws part of each summary: the same facts `catch-misses-error` solves. */
-export function throwsOf(summaries: ReadonlyMap<string, Json>): ReadonlyMap<string, Json> {
-  let known = throwsMaps.get(summaries);
-  if (known === undefined) {
-    const made = new Map<string, Json>();
-    for (const [file, value] of summaries) {
-      const throws = fieldsOf(value)?.throws;
-      if (throws !== undefined) made.set(file, throws);
-    }
-    known = made;
-    throwsMaps.set(summaries, known);
-  }
-  return known;
-}
+/** By the trees' summaries map, then the throws summaries map. */
+const models = new WeakMap<ReadonlyMap<string, Json>, WeakMap<ReadonlyMap<string, Json>, Model>>();
 
 function compareSites(a: Site, b: Site): number {
   if (a.file !== b.file) return a.file < b.file ? -1 : 1;
@@ -129,11 +116,22 @@ function stepOf(text: string): string {
   return text.endsWith("(…)") ? text.slice(0, -"(…)".length) : text;
 }
 
-/** The pack's view of the app's render tree, built once per summaries map. */
-export function modelOf(summaries: ReadonlyMap<string, Json>): Model {
-  const known = models.get(summaries);
+/**
+ * The pack's view of the app's render tree, built once per pair of summaries maps: the React
+ * rule's trees, and the throws facts (`errors/throws`'s summaries).
+ */
+export function modelOf(
+  summaries: ReadonlyMap<string, Json>,
+  throws: ReadonlyMap<string, Json>,
+): Model {
+  let byThrows = models.get(summaries);
+  if (byThrows === undefined) {
+    byThrows = new WeakMap();
+    models.set(summaries, byThrows);
+  }
+  const known = byThrows.get(throws);
   if (known !== undefined) return known;
-  const analysis = analyse(throwsOf(summaries));
+  const analysis = analyse(throws);
   const functions = new Map<string, { file: string; fn: TreeFunction }>();
   const boundaries = new Map<string, { file: string; element: BoundaryElement }>();
   const byFile = new Map<string, readonly BoundaryElement[]>();
@@ -385,7 +383,7 @@ export function modelOf(summaries: ReadonlyMap<string, Json>): Model {
     needs,
     catches,
   };
-  models.set(summaries, model);
+  byThrows.set(throws, model);
   return model;
 }
 

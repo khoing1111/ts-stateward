@@ -15,6 +15,8 @@ export type { CheckInput, Checker } from "./checker.js";
 // Helpers for project rules that follow calls across files.
 export { createPropagationMemo, propagate } from "./graph.js";
 export type { Propagation, PropagationMemo } from "./graph.js";
+// The engine's hash of a summary it handed out: a solver's memo can key by it.
+export { summaryHash } from "./cache.js";
 export { highestUncovered, shortestPath } from "./tree.js";
 export type { TreeEdge, Uncovered, WalkDown } from "./tree.js";
 // The release trait: where a call's result is stated to need releasing (type, facts).

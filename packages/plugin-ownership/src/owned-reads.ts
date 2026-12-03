@@ -23,6 +23,7 @@ import {
   mayReach,
   storesArguments,
 } from "./owned.js";
+import type { IdentifierIndex } from "./identifiers.js";
 import { isWrapper, isWriteTarget, unwrapped } from "./syntax.js";
 import { shorten } from "./text.js";
 
@@ -77,7 +78,11 @@ function outermost(node: ts.Node): ts.Node {
  * Marks the file's references to values stated owned. `handed` collects the references handed to
  * a function of the project, for the project side (`ProjectContext.read`).
  */
-export function markOwnedReferences(ctx: FileContext, handed: Handed[]): void {
+export function markOwnedReferences(
+  ctx: FileContext,
+  handed: Handed[],
+  identifiers: IdentifierIndex,
+): void {
   const refs = ctx.ledger.filter((ref) => ref.trait === OWNED);
   if (refs.length === 0) return;
   const { types, sourceFile } = ctx;
@@ -95,22 +100,8 @@ export function markOwnedReferences(ctx: FileContext, handed: Handed[]): void {
   const usesOfName = (name: ts.Identifier): readonly ts.Identifier[] => {
     const known = namesOf.get(name);
     if (known !== undefined) return known;
-    const symbol = types.symbolAt(name);
-    const found: ts.Identifier[] = [];
-    if (symbol !== undefined) {
-      const visit = (node: ts.Node): void => {
-        if (
-          ts.isIdentifier(node) &&
-          node !== name &&
-          node.text === name.text &&
-          types.symbolAt(node)?.id === symbol.id
-        ) {
-          found.push(node);
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(sourceFile);
-    }
+    const id = identifiers.symbolId(name);
+    const found = id === undefined ? [] : identifiers.usesOf(name, id);
     namesOf.set(name, found);
     return found;
   };

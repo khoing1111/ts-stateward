@@ -56,6 +56,7 @@ const VALUES = [
   "releaseTraitOf",
   "reportWithheld",
   "shortestPath",
+  "summaryHash",
   "unread",
   "unreadFinding",
   "versionMajor",

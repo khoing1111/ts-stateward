@@ -305,4 +305,7 @@ where each function and each unknown place is.
 A pack publishes an analysis with `analyses: { <name>: { summarize, solve } }` in
 `definePlugin`: `summarize` reads one file and returns JSON, as a project rule's does, and `solve`
 takes every file's summary and returns the analysis as JSON. Export its type from the pack's entry
-point; rules read it as `"<pack>/<name>"`.
+point; rules read it as `"<pack>/<name>"`. The pack's own rules that read it can also have its
+summaries, `ctx.analysisSummaries("<pack>/<name>")`, instead of each keeping a copy of the same
+facts; such a rule is checked again when one of those summaries changes. A rule of another pack
+reads only the solved analysis.

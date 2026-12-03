@@ -1,11 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { getHeapStatistics } from "node:v8";
 import {
   BASELINE_FILE,
   BaselineError,
   CONFIG_FILE_PATTERN,
   DEFAULT_CONFIG_FILE,
   DEFAULT_PRESET,
+  MemoryBudgetError,
   NothingToCheckError,
   OUTDATED_BASELINE,
   PLACEHOLDER_CLASS,
@@ -23,6 +25,7 @@ import {
   createChecker,
   createTimingRecorder,
   describeNotChecked,
+  describePlan,
   describeTurnOn,
   explain,
   factValueText,
@@ -65,6 +68,9 @@ import type {
   RuleSelection,
   CheckResult,
   Renames,
+  SaveOutcome,
+  DiskCache,
+  MemoryPlan,
 } from "@stateward/core/internal";
 import { parseArgs } from "./args.js";
 import {
@@ -135,6 +141,7 @@ import type { FixPlan } from "./fix.js";
 import { writeHook } from "./hook.js";
 import { realPath } from "./real-path.js";
 import { formatTiming } from "./timing.js";
+import { JOURNAL_NOTE_ENV } from "./heap.js";
 import { describeScriptRun, projectScripts } from "./scripts.js";
 import { buildPlanReport, formatPlanJson, formatPlanPretty } from "./plan.js";
 import {
@@ -373,17 +380,82 @@ function sharedCache(
     /** Undefined with `--no-cache`, or when the environment keeps no cache. */
     cache: disk?.cache,
     save: (): void => {
-      const unsaved = disk?.save();
-      if (unsaved !== undefined) {
-        env.stderr(`stateward: could not save the cache in ${dir ?? ""}: ${unsaved.message}\n`);
-      }
+      if (disk !== undefined) reportSave(disk.save(), dir ?? "", env);
     },
   };
+}
+
+/**
+ * Keeps the check's progress in a journal beside the cache (core's journal.ts), so a run that runs
+ * out of memory leaves its finished files to the run that follows, and tells the process watching
+ * this one where the journal is (heap.ts). Without a journal the check still runs; only a run that
+ * dies loses more.
+ */
+function keepProgress(disk: DiskCache, dir: string, env: CliEnv): void {
+  const unkept = (error: unknown): void => {
+    const reason = error instanceof Error ? error.message : String(error);
+    env.stderr(`stateward: could not keep the check's progress in ${dir}: ${reason}\n`);
+  };
+  try {
+    disk.keepProgress(unkept);
+  } catch (error) {
+    unkept(error);
+    return;
+  }
+  const note = env.environment?.[JOURNAL_NOTE_ENV];
+  if (note === undefined || note === "") return;
+  try {
+    writeFileSync(note, disk.journal);
+  } catch {
+    // The watching process then says less about what was saved; the journal is kept all the same.
+  }
+}
+
+const megabytes = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+/**
+ * Says what a save of the results cache needs said: a failure (the findings are right; only the
+ * next run is slower), or this run's results kept whole past the folder's limit.
+ */
+function reportSave(outcome: SaveOutcome, dir: string, env: CliEnv): void {
+  switch (outcome.kind) {
+    case "unchanged":
+    case "saved":
+      return;
+    case "failed":
+      env.stderr(`stateward: could not save the cache in ${dir}: ${outcome.error.message}\n`);
+      return;
+    case "over-limit":
+      env.stderr(
+        `stateward: this run's results take ${megabytes(outcome.bytes)} of cache, more than its ` +
+          `${megabytes(outcome.limit)} limit; all are kept, and STATEWARD_CACHE_MAX_MB raises the limit\n`,
+      );
+      return;
+    default: {
+      const unreachable: never = outcome;
+      return unreachable;
+    }
+  }
 }
 
 /** `cache` for core's `check`, which takes a cache or leaves it out. */
 function cacheOption(cache: ResultCache | undefined): { cache?: ResultCache } {
   return cache === undefined ? {} : { cache };
+}
+
+/**
+ * The memory budget of a check (MB): the one asked for, but never more than this process's heap
+ * limit, which bin.ts sets from the same setting unless `NODE_OPTIONS` or node's own flag set it.
+ */
+function memoryBudget(requested: number, env: CliEnv): number {
+  const limit = Math.floor(getHeapStatistics().heap_size_limit / (1024 * 1024));
+  if (limit >= requested) return requested;
+  // `STATEWARD_NO_RESPAWN=1`, or a smaller limit in `NODE_OPTIONS`, kept Node's limit: said, so a
+  // budget refused below needs no second guess about which limit counted.
+  env.stderr(
+    `stateward: info: memory budget ${requested.toLocaleString("en-US")} MB lowered to this process's heap limit, ${limit.toLocaleString("en-US")} MB\n`,
+  );
+  return limit;
 }
 
 /** One check of the project as `command` asks: the rules, the cache, ignores, the baseline and the chosen files. */
@@ -398,7 +470,9 @@ function analyse(
   tryFixes = command.fix || (command.format === "json" && command.verifyFixes),
 ): Analysis {
   const { dir, disk } = resultsCacheOf(command, cwd, config, env);
+  if (disk !== undefined) keepProgress(disk, dir ?? "", env);
   const recorder = command.timing ? createTimingRecorder() : undefined;
+  const budget = command.maxMemory ?? config.maxMemory;
   const checker = createChecker({
     config,
     cwd,
@@ -409,16 +483,26 @@ function analyse(
     // Nothing asks the programs for more once the rules read the files, unless fixes are tried.
     ...(tryFixes ? {} : { retainPrograms: false as const }),
     cache: disk?.cache ?? false,
+    // A budget the developer set is planned for (slices of files per type checker); without one
+    // the check keeps one checker per project, the fastest, and a run that runs out of memory
+    // resumes once from its journal (heap.ts).
+    ...(budget === undefined
+      ? {}
+      : {
+          memory: {
+            mb: memoryBudget(budget, env),
+            planned: (plan: Extract<MemoryPlan, { kind: "fits" }>) => {
+              const line = describePlan(plan, (tsconfig) => displayPath(cwd, tsconfig));
+              if (line !== undefined) env.stderr(`stateward: info: ${line}\n`);
+            },
+          },
+        }),
   });
   // `--staged`: the staged text of the staged files, so the check sees what will be committed.
   const raw = checker.check(changed?.overlays);
   const run = recorder?.result();
   const save = (): void => {
-    const unsaved = disk?.save();
-    if (unsaved !== undefined) {
-      // The findings are right; only the next run is slower.
-      env.stderr(`stateward: could not save the cache in ${dir ?? ""}: ${unsaved.message}\n`);
-    }
+    if (disk !== undefined) reportSave(disk.save(), dir ?? "", env);
   };
   const report = (): Analysis => {
     // The baseline is read after the run, so a broken one fails only once the check has finished.
@@ -1701,7 +1785,8 @@ export async function main(argv: readonly string[], env: CliEnv): Promise<ExitCo
     if (
       error instanceof NothingToCheckError ||
       error instanceof TsconfigError ||
-      error instanceof TypeScriptLibMissingError
+      error instanceof TypeScriptLibMissingError ||
+      error instanceof MemoryBudgetError
     ) {
       env.stderr(`stateward: ${error.message}\n  = fix: ${error.hint}\n`);
       return 2;

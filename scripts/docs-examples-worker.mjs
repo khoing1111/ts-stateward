@@ -15,12 +15,15 @@ for (const id of ids) {
   const plugin = packs.find((pack) => pack.plugin.name === name)?.plugin;
   if (plugin === undefined) throw new Error(`no pack ${name}`);
   const rule = plugin.rules[key];
-  // The packs whose analyses the rule reads (`errors/throws`) are in its examples' config.
-  const publishers = (rule.kind === "project" ? (rule.reads ?? []) : []).map((read) => {
-    const publisher = packs.find((pack) => pack.plugin.name === read.split("/")[0])?.plugin;
-    if (publisher === undefined) throw new Error(`${id} reads ${read}: no such pack`);
-    return publisher;
-  });
+  // The other packs whose analyses the rule reads (`errors/throws`) are in its examples' config.
+  const reads = rule.kind === "project" ? (rule.reads ?? []) : [];
+  const publishers = reads
+    .filter((read) => read.split("/")[0] !== name)
+    .map((read) => {
+      const publisher = packs.find((pack) => pack.plugin.name === read.split("/")[0])?.plugin;
+      if (publisher === undefined) throw new Error(`${id} reads ${read}: no such pack`);
+      return publisher;
+    });
   results.push([id, await exampleOutput(root, plugin, key, rule.meta.explain, publishers)]);
 }
 parentPort?.postMessage(results);

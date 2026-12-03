@@ -82,6 +82,56 @@ describe("stateward check: the disk cache", { timeout: 30_000 }, () => {
     expect(statSync(path.join(cacheDir, file)).ino).toBe(written);
   });
 
+  it("keeps a run's results past the limit, says so once, and checks no file again", async () => {
+    // A limit of about 1 KB: below one run's results on the example.
+    const small = { STATEWARD_CACHE_MAX_MB: "0.001" };
+    const uncached = await run(["check", "--format", "json"], false);
+    const cold = await run(["check", "--format", "json"], true, small);
+    expect(withoutTime(cold.stdout)).toEqual(withoutTime(uncached.stdout));
+    expect(cold.stderr).toMatch(
+      /^stateward: this run's results take [\d.]+ MB of cache, more than its 0\.0 MB limit; all are kept, and STATEWARD_CACHE_MAX_MB raises the limit\n$/,
+    );
+    const [file = ""] = cacheFiles();
+    const written = statSync(path.join(cacheDir, file)).ino;
+    const warm = await run(["check", "--timing"], true, small);
+    expect(warm.stderr).toBe("");
+    // No rule ran again: every rule's line counts its files from the cache, and nothing was written.
+    const rules = warm.stdout.split("\n").filter((line) => /; \d+ files/.test(line));
+    expect(rules.length).toBeGreaterThan(0);
+    for (const line of rules) expect(line).toMatch(/; 0 files, \d+ from the cache$/);
+    expect(statSync(path.join(cacheDir, file)).ino).toBe(written);
+  });
+
+  it("resumes from the journal a run left, torn last line and all, with the same findings", async () => {
+    const uncached = await run(["check", "--format", "json"], false);
+    await run(["check"]);
+    const [file = ""] = cacheFiles();
+    const full = path.join(cacheDir, file);
+    // A run whose results cannot be saved keeps its journal, as one that runs out of memory does.
+    rmSync(full);
+    mkdirSync(full);
+    const unsaved = await run(["check"]);
+    expect(unsaved.stderr).toContain("stateward: could not save the cache");
+    rmSync(full, { recursive: true });
+    const journal = full.replace(/\.json$/, ".journal");
+    const lines = readFileSync(journal, "utf8").split("\n");
+    const finished = lines.filter((line) => line.startsWith('{"file":'));
+    expect(finished.length).toBeGreaterThan(1);
+    // The run died while writing its last file's results: that line is torn.
+    const last = lines.lastIndexOf(finished.at(-1) ?? "");
+    writeFileSync(journal, [...lines.slice(0, last), (lines[last] ?? "").slice(0, 40)].join("\n"));
+    const resumed = await run(["check", "--format", "json", "--timing"]);
+    expect(withoutTime(resumed.stdout)).toEqual(withoutTime(uncached.stdout));
+    expect(resumed.code).toBe(uncached.code);
+    // The finished files' results came from the journal; the torn one was checked again.
+    const reused = [...resumed.stderr.matchAll(/, (\d+) from the cache$/gm)].map((m) =>
+      Number(m[1]),
+    );
+    expect(Math.max(...reused)).toBe(finished.length - 1);
+    // Folded into the results file, and gone.
+    expect(cacheFiles()).toEqual([file]);
+  });
+
   it("reads a broken cache file as no cache, never as no findings", async () => {
     const uncached = await run(["check", "--format", "json"], false);
     await run(["check", "--format", "json"]);

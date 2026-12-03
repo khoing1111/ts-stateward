@@ -1,12 +1,34 @@
 import type { EditorContributions, FactSource, Json, LibraryUse } from "@stateward/core";
-import { TREE_RULES, throwsOf } from "../react/boundaries.js";
 import { readSummary } from "./summary.js";
 import type { Effect, PackageFacts } from "./summary.js";
 
 type LibraryFacts = NonNullable<EditorContributions["libraryFacts"]>;
 
-/** The rules whose summaries hold the throws facts; the first that ran is read. */
-export const FACT_RULES = ["errors/throws-doc-mismatch"] as const;
+/**
+ * The analysis whose summaries hold the throws facts: the pack's rules, its editor contributions
+ * and other packs (through its solved value) all read this one copy.
+ */
+export const THROWS_ANALYSIS = "errors/throws";
+
+/** The rules whose results the editor shows the throws facts for: when one of them ran. */
+const FACT_RULES = [
+  "errors/throws-doc-mismatch",
+  "errors/render-throw-without-boundary",
+  "errors/catch-misses-error",
+] as const;
+
+/**
+ * The throws facts of the last full check (`errors/throws`'s summaries), when one of the rules
+ * that show them ran; undefined otherwise. Another rule that reads the analysis (`must-handle-error`)
+ * does not turn the hover and hints on.
+ */
+export function factSummaries(input: {
+  projectSummaries(ruleId: string): ReadonlyMap<string, Json> | undefined;
+}): ReadonlyMap<string, Json> | undefined {
+  return FACT_RULES.some((ruleId) => input.projectSummaries(ruleId) !== undefined)
+    ? input.projectSummaries(THROWS_ANALYSIS)
+    : undefined;
+}
 
 function collect(effects: readonly Effect[], into: PackageFacts[]): void {
   for (const effect of effects) {
@@ -75,11 +97,6 @@ export function packagesCalled(summaries: ReadonlyMap<string, Json>): readonly L
 }
 
 export const libraryFacts: LibraryFacts = (input) => {
-  let summaries: ReadonlyMap<string, Json> | undefined;
-  for (const ruleId of FACT_RULES) summaries ??= input.projectSummaries(ruleId);
-  for (const ruleId of TREE_RULES) {
-    const trees = summaries === undefined ? input.projectSummaries(ruleId) : undefined;
-    if (trees !== undefined) summaries = throwsOf(trees);
-  }
+  const summaries = factSummaries(input);
   return summaries === undefined ? [] : packagesCalled(summaries);
 };

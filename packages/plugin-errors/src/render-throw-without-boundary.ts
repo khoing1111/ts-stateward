@@ -1,6 +1,7 @@
 import { defineRule, highestUncovered, option, shortestPath } from "@stateward/core";
 import type { RelatedLocation, StringListRecord } from "@stateward/core";
 import { className } from "./inference/format.js";
+import { THROWS_ANALYSIS } from "./inference/deps.js";
 import { modelOf, summarizeReact } from "./react/boundaries.js";
 import type { Model, Site } from "./react/boundaries.js";
 import type { TreeRender } from "./react/tree.js";
@@ -327,6 +328,7 @@ export const renderThrowWithoutBoundary = defineRule({
     },
     explain: EXPLAIN,
   },
+  reads: [THROWS_ANALYSIS],
   summarize: (ctx) =>
     summarizeReact(ctx, ctx.options.boundaries, {
       contextGuards: ctx.options.skipContextGuards,
@@ -334,13 +336,13 @@ export const renderThrowWithoutBoundary = defineRule({
     }),
   silentReason(summaries, ctx) {
     if (!ctx.options.rootBoundaryCounts) return undefined;
-    const model = modelOf(summaries);
+    const model = modelOf(summaries, ctx.analysisSummaries(THROWS_ANALYSIS));
     return model.entries.length > 0 && model.entries.every((entry) => rootBoundaryOf(model, entry))
       ? ROOT_BOUNDARY_SILENT
       : undefined;
   },
   check(summaries, ctx) {
-    const model = modelOf(summaries);
+    const model = modelOf(summaries, ctx.analysisSummaries(THROWS_ANALYSIS));
     const classes = model.analysis.classes;
     const walk = (
       roots: readonly Site[],

@@ -65,3 +65,69 @@ export const literalProbe: FileRule = {
     visit(ctx.sourceFile);
   },
 };
+
+/** Reports `<name>: <type text>` for every variable or parameter named `probe*`. */
+export const typeTextProbe: FileRule = {
+  kind: "file",
+  meta,
+  check(ctx) {
+    const visit = (node: ts.Node): void => {
+      if (
+        (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text.startsWith("probe")
+      ) {
+        const text = ctx.types.typeTextOf(node.name);
+        ctx.report({ node, hint: "probe hint", message: `${node.name.text}: ${text}` });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ctx.sourceFile);
+  },
+};
+
+/** Reports `<name> -> <id>` for every property read: the declaration `symbolAt` names. */
+export const propertyProbe: FileRule = {
+  kind: "file",
+  meta,
+  check(ctx) {
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(node)) {
+        const symbol = ctx.types.symbolAt(node.name);
+        ctx.report({
+          node,
+          hint: "probe hint",
+          message: `${node.name.text} -> ${symbol?.id ?? "none"}`,
+        });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ctx.sourceFile);
+  },
+};
+
+/** Reports `<name>: [<key>]: <value text>` for every variable named `probe*` with an index signature. */
+export const indexProbe: FileRule = {
+  kind: "file",
+  meta,
+  check(ctx) {
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text.startsWith("probe")
+      ) {
+        const found = ctx.types.indexSignatureOf(node.name);
+        if (found !== undefined) {
+          ctx.report({
+            node,
+            hint: "probe hint",
+            message: `${node.name.text}: [${found.keyKind}]: ${found.valueText}`,
+          });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ctx.sourceFile);
+  },
+};

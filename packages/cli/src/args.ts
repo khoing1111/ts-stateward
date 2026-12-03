@@ -46,6 +46,8 @@ export type Command =
       timing: boolean;
       /** `--verify-fixes`: with `--format json`, try each fix and say whether it compiles. */
       verifyFixes: boolean;
+      /** `--max-memory <MB>`: the memory budget the check plans for (bin.ts also sets the heap). */
+      maxMemory: number | undefined;
     }
   | {
       kind: "baseline";
@@ -653,6 +655,7 @@ function commandOf(given: string | { report: string }, parsed: Options): ParseRe
               dryRun,
               timing,
               verifyFixes,
+              maxMemory,
             },
           }
         : { ok: false, errors: [`check takes no arguments, got "${positionals.join(" ")}"`] };

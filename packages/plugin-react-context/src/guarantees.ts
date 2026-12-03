@@ -84,6 +84,7 @@ function singleUncheckedOf(
   const record: ProjectContext = {
     options: {},
     analyses: {},
+    analysisSummaries: () => new Map(),
     report: () => undefined,
     unknown: () => undefined,
     read: () => undefined,

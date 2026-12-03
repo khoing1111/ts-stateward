@@ -4,9 +4,15 @@ import { defineConfig } from "vitest/config";
  * Tests that change process-wide state (the environment, a module mock) keep a fresh worker per
  * file. Every other file shares its worker with the files that run after it: a worker started anew
  * for each of the ~170 files spends about a quarter of the run loading the packs again. A new test
- * file is shared unless it is named here.
+ * file is shared unless it is named here. So does a file that holds much memory while it runs (the
+ * run of every pack's fixtures with a type checker per file: about 1.4 GB), so a shared worker does
+ * not keep it for the files after it; four shared workers each holding that ran the gate's machine
+ * (15 GB) out of memory.
  */
-const ISOLATED = ["packages/language-server/test/memory.test.ts"];
+const ISOLATED = [
+  "packages/language-server/test/memory.test.ts",
+  "packages/cli/test/checker-history.test.ts",
+];
 
 const EXCLUDED = ["**/node_modules/**", "**/dist/**", "**/fixtures/**"];
 

@@ -3,7 +3,8 @@ import type { RelatedLocation } from "@stateward/core";
 import { catchName, className } from "./inference/format.js";
 import { analyse, everyCatch } from "./inference/solve.js";
 import type { CatchSeen, Via } from "./inference/solve.js";
-import { modelOf, summarizeReact, throwsOf } from "./react/boundaries.js";
+import { THROWS_ANALYSIS } from "./inference/deps.js";
+import { modelOf, summarizeReact } from "./react/boundaries.js";
 import { checkFallbacks } from "./react/fallbacks.js";
 import type { ClassFact } from "./inference/summary.js";
 import { codeList, fitted, withExample } from "./text.js";
@@ -268,15 +269,17 @@ export const catchMissesError = defineRule({
     },
     explain: EXPLAIN,
   },
+  reads: [THROWS_ANALYSIS],
   summarize: (ctx) => summarizeReact(ctx),
   check(summaries, ctx) {
-    const analysis = analyse(throwsOf(summaries));
+    const throws = ctx.analysisSummaries(THROWS_ANALYSIS);
+    const analysis = analyse(throws);
     for (const seen of everyCatch(analysis)) {
       report(seen, analysis.classes, ctx.options.ignoreClasses, (problem) => {
         ctx.report(problem);
       });
     }
-    checkFallbacks(modelOf(summaries), ctx.options.ignoreClasses, (problem) => {
+    checkFallbacks(modelOf(summaries, throws), ctx.options.ignoreClasses, (problem) => {
       ctx.report(problem);
     });
   },

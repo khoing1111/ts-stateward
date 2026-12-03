@@ -60,7 +60,7 @@ error[unions/non-exhaustive-switch]: `switch` on `status` does not handle "faile
 | `stateward explain` | Explain a rule: why it matters, what it flags and how to fix it. |
 | `stateward deps` | Show the library functions your code calls and whether stateward knows what they throw (with the errors pack). |
 | `stateward guarantees` | List the guarantees your code states (a `RequiredContext`, an `Owned` value), where each is declared, whether stateward proves it, and the readers or writers it covers; a marker nothing uses is listed as unused. Exit code: 0 when every guarantee is proven, unused or not checked, 1 when one is not proven, 2 when stateward could not run. |
-| `stateward cache` | Show the size of, or delete, the cache of this project's earlier results (at most 200 MB, or STATEWARD_CACHE_MAX_MB). Past its limit, the cache drops what was used longest ago. |
+| `stateward cache` | Show the size of, or delete, the cache of this project's earlier results (its limit is 200 MB, or STATEWARD_CACHE_MAX_MB). Past its limit, the cache drops what was used longest ago, never the last run's results. |
 
 <!-- /generated:commands -->
 

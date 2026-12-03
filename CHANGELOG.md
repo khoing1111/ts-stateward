@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.3.1
+
+- **Large projects:**
+  - `--max-memory` and `maxMemory` are a budget the check plans for: when one type checker for
+    every file would not fit, the files are checked in groups, each with a new checker, with the
+    same findings. The plan is printed once ("memory budget 3,328 MB: 16 slices of about 677
+    files"). A budget below what reading the project needs stops before the check (exit 2) and
+    gives the budget it needs.
+  - With several tsconfig files, one project is built, checked and let go at a time.
+  - A run that runs out of memory saves each finished file's results as it goes and starts once
+    more from them (with a higher limit when none was set and the machine has room). A second
+    failure exits 2 with "did not finish" and keeps what was saved. With `--no-cache` nothing is
+    saved, so the second start checks every file again.
+- **Results cache:**
+  - The size limit (200 MB, `STATEWARD_CACHE_MAX_MB`) no longer drops the results of the run
+    itself, which were checked again on every run; when the run's results are over the limit, the
+    run says so once.
+  - A React component that returns only JSX, `null`, `undefined` or a boolean no longer puts its
+    body in its importers' keys.
+  - A `declare global` or `declare module` block that names only library or global types no longer
+    makes its whole file part of every key.
+  - New format: the first run after upgrading is cold.
+- **Faster, smaller:** the errors pack's rules share one throws summary instead of each keeping a
+  copy (a smaller results cache), and `ownership/state-written-outside-owner` reads each file's
+  identifiers once instead of once per parameter.
+- **Same input, same text:** union members in messages, hints and fixes print in a fixed order, so
+  a message no longer depends on which file TypeScript checked first. Some text changes from 1.3.0,
+  for example `string | ColorTuple` is now `ColorTuple | string`.
+- **`--timing`:** shows the peak memory and the live heap after the files instead of each rule's
+  heap growth, which included shared type checking and garbage, and keeps a bounded recorder.
+- **A crash while reading one file's throws** now fails `errors/throws` for the project, with the
+  file named, and the four errors rules that read it report that failure instead of findings. In
+  1.3.0 each rule left the file out and solved without it, so findings that depend on it could go
+  missing without a word.
+- **The check always runs in a watched process**, also when Node's own memory limit is already
+  large enough, so running out of memory resumes once instead of ending in V8's crash report.
+- **For pack authors:** `ProjectContext.analysisSummaries(id)` gives a pack's rules the per-file
+  summaries of an analysis their own pack publishes.
+
 ## 1.3.0
 
 - **Code you do not own is known only by its contract.** A package's JavaScript and the doc

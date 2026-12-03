@@ -1,6 +1,9 @@
 import type ts from "typescript";
 import { createBackend, toTypeScriptPath } from "./backend/typescript6.js";
-import type { ProjectUnit } from "./backend/typescript6.js";
+import type { PendingUnit, ProjectUnit } from "./backend/typescript6.js";
+import { displayPath } from "./display-path.js";
+import { MemoryBudgetError, planMemory } from "./memory-plan.js";
+import type { MemoryPlan } from "./memory-plan.js";
 import { emptyCache } from "./cache.js";
 import type { ResultCache } from "./cache.js";
 import type { TimingRecorder } from "./timing.js";
@@ -9,6 +12,7 @@ import { legacyMarkerRewrite } from "./guarantee-markers.js";
 import { ledgerGuarantees } from "./ledger.js";
 import { unlistedGuarantees } from "./stated.js";
 import {
+  builtSources,
   drain,
   filePhaseRun,
   needsJsDoc,
@@ -18,7 +22,7 @@ import {
   runFileRules,
   silentReasons,
 } from "./engine.js";
-import type { CheckProgress, FilePhase, PhaseRun } from "./engine.js";
+import type { CheckerSlicing, CheckProgress, FilePhase, PhaseRun, UnitSource } from "./engine.js";
 import type {
   CheckResult,
   Config,
@@ -92,6 +96,41 @@ function fileTotal(units: readonly ProjectUnit[]): number {
 /** Lets every pending event (a message, a timer) run before the check goes on. */
 function pause(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** A memory budget for `createChecker` (`memory`). */
+export type MemoryBudget = {
+  readonly mb: number;
+  readonly planned?: (plan: Extract<MemoryPlan, { kind: "fits" }>) => void;
+};
+
+/**
+ * The slicing the budget's plan asks for (undefined when every project keeps one checker), after
+ * telling `planned`; throws `MemoryBudgetError` when the budget is below the plan's floor.
+ */
+function budgetSlicing(
+  cwd: string,
+  memory: MemoryBudget,
+  pending: readonly PendingUnit[],
+  keepsPrograms: boolean,
+): CheckerSlicing | undefined {
+  const plan = planMemory(
+    memory.mb,
+    pending.map((unit) => ({ tsconfig: unit.tsconfig, size: unit.size() })),
+    keepsPrograms,
+  );
+  if (plan.kind === "below-floor") {
+    throw new MemoryBudgetError(plan, displayPath(cwd, plan.tsconfig));
+  }
+  memory.planned?.(plan);
+  const perChecker = new Map(
+    plan.projects
+      .filter((project) => project.slices > 1)
+      .map((project) => [project.tsconfig, project.filesPerChecker] as const),
+  );
+  return perChecker.size === 0
+    ? undefined
+    : { filesPerChecker: (tsconfig) => perChecker.get(tsconfig) };
 }
 
 /** One config's checker: it keeps its programs between runs, so a later run only redoes what changed. */
@@ -214,6 +253,8 @@ export function createChecker({
   ignores,
   timing,
   retainPrograms,
+  slicing,
+  memory,
 }: {
   config: Config;
   cwd: string;
@@ -238,6 +279,18 @@ export function createChecker({
    * programs afterwards: a later request (a fix tried, a hover) builds them again.
    */
   retainPrograms?: false;
+  /**
+   * Starts a new type checker every so many files of a project (`CheckerSlicing`). Not a config
+   * key: for stateward's own tests. Wins over the slicing `memory` plans.
+   */
+  slicing?: CheckerSlicing;
+  /**
+   * A memory budget each full check plans for (`memory-plan.ts`): from the size of the programs,
+   * before building them, how many files share one type checker. `planned` is told the plan
+   * before the check starts. A budget below what parsing and binding needs throws
+   * `MemoryBudgetError`, before anything is built.
+   */
+  memory?: MemoryBudget;
 }): Checker {
   const backend = createBackend({
     config,
@@ -272,12 +325,16 @@ export function createChecker({
       const started = performance.now();
       timing?.start();
       known = undefined;
+      const pending = backend.pending(overlays);
+      const keepsPrograms = retainPrograms !== false;
+      const planned =
+        memory === undefined ? undefined : budgetSlicing(cwd, memory, pending, keepsPrograms);
       const opened = (): readonly ProjectUnit[] => {
-        const units = backend.open(overlays);
+        const units = pending.map((unit) => unit.open());
         timing?.program(performance.now() - started);
         return units;
       };
-      const startFilePhase = (units: readonly ProjectUnit[]): PhaseRun<FilePhase> => {
+      const startFilePhase = (units: readonly UnitSource[]): PhaseRun<FilePhase> => {
         filePhase = filePhaseRun(
           config,
           cwd,
@@ -286,20 +343,23 @@ export function createChecker({
           cache === false ? undefined : cache,
           ignores !== false,
           timing,
+          slicing ?? planned,
         );
         return filePhase;
       };
       let phase: FilePhase;
-      if (retainPrograms === false) {
-        // No variable holds the units here: once the file phase returns they can be collected.
+      if (!keepsPrograms) {
+        // One project at a time: the file phase builds each program when it reaches it and lets
+        // it go after its files, so the largest program is held, not all of them. No variable
+        // holds a unit here.
         lastUnits = undefined;
-        phase = yield* startFilePhase(opened()).steps;
+        phase = yield* startFilePhase(pending).steps;
         backend.release();
       } else {
         lastUnits = opened();
         // Building the programs is a step of its own, so its cost is told apart from a rule's.
         yield { phase: "files", done: 0, total: fileTotal(lastUnits) };
-        phase = yield* startFilePhase(lastUnits).steps;
+        phase = yield* startFilePhase(builtSources(lastUnits)).steps;
       }
       filePhase = undefined;
       const kept = new Map<string, () => ReadonlyMap<string, Json>>();

@@ -724,10 +724,12 @@ const runs = await runExamples(
     ruleEntries(plugin).map(([key, rule]) => ({
       id: `${plugin.name}/${key}`,
       folder,
-      // The packs whose analyses the rule reads run with it, so their builds are in its key.
-      publishers: (rule.kind === "project" ? (rule.reads ?? []) : []).map(
-        (read) => packs.find((pack) => pack.plugin.name === read.split("/")[0])?.folder ?? read,
-      ),
+      // The other packs whose analyses the rule reads run with it, so their builds are in its key.
+      publishers: (rule.kind === "project" ? (rule.reads ?? []) : [])
+        .filter((read) => read.split("/")[0] !== plugin.name)
+        .map(
+          (read) => packs.find((pack) => pack.plugin.name === read.split("/")[0])?.folder ?? read,
+        ),
       explain: rule.meta.explain,
     })),
   ),

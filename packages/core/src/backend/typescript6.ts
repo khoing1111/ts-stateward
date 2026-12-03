@@ -16,6 +16,8 @@ import type { MarkedComment } from "./comments.js";
 import type { DependenciesOf, IsPackageEntry, PackageOf } from "./fingerprints.js";
 import { recordInputs, recordingHost, replays } from "./program-record.js";
 import type { HostQuery, ProgramRecord } from "./program-record.js";
+import { programSize } from "./program-size.js";
+import type { ProgramSize } from "./program-size.js";
 import { declarationAtPath, declarationPath } from "./qualified-ids.js";
 import { displayPath } from "../display-path.js";
 import { expandTsconfigs } from "../tsconfigs.js";
@@ -192,6 +194,14 @@ export type ProjectUnit = {
    * before a rule or a plugin sees a node of `files`. Parsing does not set parents.
    */
   bind(): void;
+  /**
+   * Lets the type checker and `types` go, and starts new ones on the same parsed program: a
+   * program built on this one, which reuses every parsed and bound file. Fingerprints, reads and
+   * fact checks are kept. Nothing changes when no question was asked since the last start. For a
+   * check that bounds the checker's memory (`CheckerSlicing`): what the old checker computed can
+   * be collected.
+   */
+  renewChecker(): void;
   /**
    * The comments of one of `files` that hold `stateward-ignore`, with the file's text: syntax
    * only, so it needs no type checker.
@@ -831,9 +841,28 @@ function firstSyntaxError(program: ts.Program, file: string): SyntaxError | unde
   };
 }
 
+/**
+ * A project found but not built yet (`Backend.pending`): what the file phase opens, one at a time
+ * when the run keeps no program.
+ */
+export type PendingUnit = {
+  readonly tsconfig: string;
+  /** The program's size, found without building it (`programSize`): what a memory budget plans from. */
+  size(): ProgramSize;
+  /** The unit, built on the first call (or taken from the record of the last run, as `open` does). */
+  open(): ProjectUnit;
+  /**
+   * Lets go of this project's program, its checker and its parsed files: the next `open` (of
+   * this or a later run) builds it from nothing.
+   */
+  release(): void;
+};
+
 export type Backend = {
   /** One unit per project that has own files, in references order (depth first). */
   open(overlays: ReadonlyMap<string, string>): readonly ProjectUnit[];
+  /** `open`, with nothing built yet. */
+  pending(overlays: ReadonlyMap<string, string>): readonly PendingUnit[];
   /**
    * Lets go of the programs (and the parsed files kept to build the next ones on): the next
    * `open` builds them from nothing. For a caller that asks nothing more of this run's units.
@@ -909,6 +938,25 @@ type CachedSource = { text: string; sourceFile: ts.SourceFile };
  * dominates a check of a small project, so one parse serves every later check.
  */
 const libraryCache = new Map<string, CachedSource>();
+
+/**
+ * Drops the parsed library files no program in `live` holds. After a program is let go (a check
+ * that builds one project at a time), its libraries would otherwise stay parsed and bound for the
+ * rest of the run, so the projects' libraries add up instead of the largest one counting.
+ */
+function keepLibrariesOf(live: readonly ts.Program[]): void {
+  const used = new Set<ts.SourceFile>();
+  for (const program of live)
+    for (const sourceFile of program.getSourceFiles()) used.add(sourceFile);
+  for (const [key, cached] of libraryCache) {
+    if (!used.has(cached.sourceFile)) libraryCache.delete(key);
+  }
+}
+
+/** The library files parsed and kept for later programs (tests). */
+export function cachedLibraryFiles(): readonly string[] {
+  return [...libraryCache.values()].map((cached) => cached.sourceFile.fileName);
+}
 const DEFAULT_LIB_DIRECTORY = toTypeScriptPath(path.dirname(ts.getDefaultLibFilePath({})));
 
 function isLibraryFile(fileName: string): boolean {
@@ -1144,7 +1192,7 @@ function genericBaseOfType(
       declaration !== undefined &&
       instance === checker.getDeclaredTypeOfSymbol(symbol)
       ? { kind: "class", name: symbol.getName(), declaration }
-      : { kind: "other", text: checker.typeToString(type) };
+      : { kind: "other", text: stableTypeText(checker, type) };
   };
   type Visit = { type: ts.Type; given: ReadonlyMap<ts.Type, ts.Type> };
   const seen = new Set<ts.Type>();
@@ -2252,7 +2300,7 @@ function typeShape(
   const first = declarations[0];
   const id =
     first === undefined
-      ? checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation)
+      ? stableTypeText(checker, type, "whole")
       : `${first.getSourceFile().fileName}:${String(first.pos)}`;
   if (inside.includes(type)) {
     return name === undefined ? undefined : { kind: "recursive", id, name };
@@ -2283,7 +2331,7 @@ function typeShape(
       shape,
     });
   }
-  const text = name ?? checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
+  const text = name ?? stableTypeText(checker, type, "whole");
   return { kind: "object", id, name, text: text.replace(/\s+/g, " ").trim(), properties };
 }
 
@@ -4698,6 +4746,93 @@ function decoratorMetadata(
   };
 }
 
+/**
+ * The first declaration of `symbol`. A symbol the checker made (a property of a union of object
+ * types) lists its declarations in the order of the union's members, which follows what the
+ * checker created first (see `stableTypeText`): its first by place (file, then offset) instead.
+ */
+function placedFirst(symbol: ts.Symbol): ts.Declaration | undefined {
+  const all = symbol.declarations ?? [];
+  if ((symbol.flags & ts.SymbolFlags.Transient) === 0 || all.length < 2) return all[0];
+  return all.reduce((first, one) => {
+    const a = first.getSourceFile().fileName;
+    const b = one.getSourceFile().fileName;
+    return b < a || (b === a && one.pos < first.pos) ? one : first;
+  });
+}
+
+/** `typeToString`'s own limit: printed text this long or longer ends in "...". */
+const TYPE_TEXT_LIMIT = 320;
+/** The file a printed type node is printed against: it has no text of its own to read. */
+const PRINTED_TYPE_FILE = ts.createSourceFile("type.ts", "", ts.ScriptTarget.Latest);
+const typePrinter = ts.createPrinter({ removeComments: true });
+
+/** Where a union member goes: `null`, then `undefined`, after every other member. */
+function nullishRank(node: ts.TypeNode): number {
+  if (ts.isLiteralTypeNode(node) && node.literal.kind === ts.SyntaxKind.NullKeyword) return 1;
+  return node.kind === ts.SyntaxKind.UndefinedKeyword ? 2 : 0;
+}
+
+function printedType(node: ts.Node): string {
+  return typePrinter.printNode(ts.EmitHint.Unspecified, node, PRINTED_TYPE_FILE);
+}
+
+/** Every union in `node`, at any depth, with its members in `stableTypeText`'s order. */
+function withSortedUnions(node: ts.TypeNode): ts.Node {
+  const sorting: ts.TransformerFactory<ts.Node> = (context) => {
+    const visit = (child: ts.Node): ts.Node => {
+      const inner = ts.visitEachChild(child, visit, context);
+      if (!ts.isUnionTypeNode(inner)) return inner;
+      const keyed = inner.types.map((member) => ({
+        member,
+        rank: nullishRank(member),
+        text: printedType(member),
+      }));
+      keyed.sort((a, b) => a.rank - b.rank || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+      return context.factory.updateUnionTypeNode(
+        inner,
+        context.factory.createNodeArray(keyed.map(({ member }) => member)),
+      );
+    };
+    return visit;
+  };
+  const result = ts.transform<ts.Node>(node, [sorting]);
+  const [sorted] = result.transformed;
+  result.dispose();
+  return sorted ?? node;
+}
+
+/**
+ * A type as `typeToString` prints it, except that the members of every union are in a fixed
+ * order: by their own printed text, with `null` and `undefined` last. TypeScript prints a union's
+ * members in the order their types were created, which follows what the checker was asked before:
+ * the same code printed `J | I` after another file mentioned `J` first, and `I | J` with a new
+ * checker. Text that rules show must be the same for the same code (SW5).
+ *
+ * The type is built whole and cut at the end: TypeScript's own shortening drops members past a
+ * length, and which ones depends on that same order.
+ */
+function stableTypeText(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  /** `whole`: never cut (`TypeFormatFlags.NoTruncation`), for text a fix writes into the code. */
+  length: "cut" | "whole" = "cut",
+): string {
+  const node = checker.typeToTypeNode(
+    type,
+    undefined,
+    ts.NodeBuilderFlags.AllowUniqueESSymbolType |
+      ts.NodeBuilderFlags.UseAliasDefinedOutsideCurrentScope |
+      ts.NodeBuilderFlags.IgnoreErrors |
+      ts.NodeBuilderFlags.NoTruncation,
+  );
+  if (node === undefined) return checker.typeToString(type);
+  const text = printedType(withSortedUnions(node));
+  return length === "cut" && text.length >= TYPE_TEXT_LIMIT
+    ? `${text.slice(0, TYPE_TEXT_LIMIT - 3)}...`
+    : text;
+}
+
 export function createTypeQueries(
   program: ts.Program,
   own: ReadonlySet<string>,
@@ -4744,7 +4879,7 @@ export function createTypeQueries(
   const refsByNode = new WeakMap<ts.Node, { readonly ref: SymbolRef | undefined }>();
   const refsBySymbol = new WeakMap<ts.Symbol, { readonly ref: SymbolRef | undefined }>();
   const refOfSymbol = (symbol: ts.Symbol): SymbolRef | undefined => {
-    const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
+    const declaration = symbol.valueDeclaration ?? placedFirst(symbol);
     if (declaration === undefined) return undefined;
     const id = `${idFileName(declaration.getSourceFile().fileName)}#${declarationPath(declaration)}`;
     declarations.set(id, declaration);
@@ -5016,16 +5151,15 @@ export function createTypeQueries(
       );
     },
     typeTextOf(node) {
-      return typeChecker()
-        .typeToString(typeChecker().getTypeAtLocation(node))
-        .replace(/\s+/g, " ")
-        .trim();
+      const checker = typeChecker();
+      return stableTypeText(checker, checker.getTypeAtLocation(node)).replace(/\s+/g, " ").trim();
     },
     contextualTypeTextOf(node) {
-      const type = typeChecker().getContextualType(node);
+      const checker = typeChecker();
+      const type = checker.getContextualType(node);
       return type === undefined
         ? undefined
-        : typeChecker().typeToString(type).replace(/\s+/g, " ").trim();
+        : stableTypeText(checker, type).replace(/\s+/g, " ").trim();
     },
     expectsPromiseReturn(node) {
       const checker = typeChecker();
@@ -5645,11 +5779,7 @@ export function createTypeQueries(
       if (info === undefined) return undefined;
       return {
         keyKind: stringInfo === undefined ? "number" : "string",
-        valueText: typeChecker().typeToString(
-          info.type,
-          undefined,
-          ts.TypeFormatFlags.NoTruncation,
-        ),
+        valueText: stableTypeText(typeChecker(), info.type, "whole"),
         valueCanBeUndefined: includesUndefined(info.type),
       };
     },
@@ -5718,7 +5848,7 @@ export function createTypeQueries(
           const members = own.isUnion() ? own.types : [own];
           return {
             name: property.getName(),
-            text: checker.typeToString(own).replace(/\s+/g, " ").trim(),
+            text: stableTypeText(checker, own).replace(/\s+/g, " ").trim(),
             optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
             open: (own.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0,
             platform: platformNameOf(own) ?? null,
@@ -5922,6 +6052,8 @@ export function createBackend({
   /** The last program of each project, what it was built from, and its unit. */
   const previous = new Map<string, { program: ts.Program; inputs: string; unit: ProjectUnit }>();
   const caches = new Map<string, Map<string, CachedSource>>();
+  /** A program was let go since the last build: the next build drops the libraries only it held. */
+  let released = false;
   /** What the last `open` found: the projects, their own files, and every own file of all of them. */
   let last: { projects: readonly Project[]; claimed: ReadonlySet<string> } | undefined;
 
@@ -5959,12 +6091,16 @@ export function createBackend({
     const packageOf = packageNames(host);
     const isEntry = packageEntries(host);
     const dependenciesOf = packageDependencies(host);
-    const program = ts.createProgram({
+    let program = ts.createProgram({
       rootNames: parsed.fileNames,
       options: parsed.options,
       host,
       ...(oldProgram === undefined ? {} : { oldProgram: oldProgram.program }),
     });
+    if (released) {
+      released = false;
+      keepLibrariesOf([program, ...[...previous.values()].map((kept) => kept.program)]);
+    }
     const inputs = programInputs(parsed, claimed);
     // Nothing changed (the full pass right after a fast pass on the same text): keep the old
     // program, its type checker and what that checker already computed, instead of a second
@@ -6018,15 +6154,15 @@ export function createBackend({
     };
     /** What each file's rules were handed, by file: read ids, with the file each one is in. */
     const reads = new Map<string, Map<string, string>>();
-    const types = createTypeQueries(
-      program,
-      claimed,
-      cwd,
-      packageOf,
-      isEntry,
-      dependenciesOf,
-      config.platform,
-    );
+    const queriesOf = (built: ts.Program): TypeQueries =>
+      createTypeQueries(built, claimed, cwd, packageOf, isEntry, dependenciesOf, config.platform);
+    let types = queriesOf(program);
+    /** Whether something may have asked `types` a question (creating the checker) since it started. */
+    let asked = false;
+    const askedTypes = (): TypeQueries => {
+      asked = true;
+      return types;
+    };
     const idFileName = idFileNames(cwd);
     const fileId = (fileName: string): string => `${idFileName(fileName)}#`;
     /** The read id of a declaration handed out: its own id when that finds it again, else its file's. */
@@ -6048,15 +6184,18 @@ export function createBackend({
       files,
       listedElsewhere: (file) => shared.has(file),
       sourceFile: (file) => program.getSourceFile(file),
-      types,
+      get types() {
+        return askedTypes();
+      },
       fingerprint: (file) => fingerprintsOf().get(file),
       typesFor: (file) => {
         const read = reads.get(file) ?? new Map<string, string>();
         reads.set(file, read);
+        const fileTypes = askedTypes();
         return {
-          ...types,
+          ...fileTypes,
           declarationOf(symbol) {
-            const found = types.declarationOf(symbol);
+            const found = fileTypes.declarationOf(symbol);
             if (found !== undefined && found.file !== file) {
               read.set(readId(symbol, found), found.file);
             }
@@ -6094,13 +6233,31 @@ export function createBackend({
       unreadTestConfigs,
       typesResolve: typesResolver(tsconfigPath, parsed.options),
       factKeys: (facts) => {
-        const checks = checkFactKeys(facts, types);
+        const checks = checkFactKeys(facts, askedTypes());
         factChecks[factKeysDigest(facts)] = JSON.stringify(checks);
         return checks;
       },
       importsModule: (module) => importsModuleIn(importsOf(), module),
       bind: () => {
+        asked = true;
         program.getTypeChecker();
+      },
+      renewChecker: () => {
+        if (!asked) return;
+        asked = false;
+        // Served from the parsed files kept for this project (trusted, so nothing is read from
+        // disk again): every file is the same object, so TypeScript reuses the whole structure
+        // and binds nothing again. Only the checker is new.
+        program = ts.createProgram({
+          rootNames: parsed.fileNames,
+          options: parsed.options,
+          host: hostWithOverlays(parsed.options, overlays, sources, true, jsDoc),
+          oldProgram: program,
+        });
+        types = queriesOf(program);
+        // The next `open` builds on the newest program; the old one, and its checker, can go.
+        const kept = previous.get(tsconfigPath);
+        if (kept?.unit === unit) previous.set(tsconfigPath, { ...kept, program });
       },
       ignoreComments: (file) => {
         const sourceFile = program.getSourceFile(file);
@@ -6159,9 +6316,59 @@ export function createBackend({
       bind: () => {
         real().bind();
       },
+      renewChecker: () => {
+        built?.renewChecker();
+      },
       ignoreComments: (file) => real().ignoreComments(file),
       tryEdits: (candidates) => real().tryEdits(candidates),
     };
+  };
+
+  const unitOf = (
+    project: Project,
+    claimed: ReadonlySet<string>,
+    overlays: ReadonlyMap<string, string>,
+    trustCache: boolean,
+  ): ProjectUnit => {
+    const record = cache?.programs.get(project.tsconfigPath);
+    const replayable =
+      record !== undefined &&
+      !previous.has(project.tsconfigPath) &&
+      !trustCache &&
+      record.inputs ===
+        recordInputs(programInputs(project.parsed, claimed), project.parsed.options) &&
+      replays(record.queries, replayHost(project.parsed.options, overlays));
+    return replayable
+      ? recordedUnit(project, claimed, record, overlays)
+      : buildUnit(project, claimed, overlays, trustCache);
+  };
+
+  const pendingUnits = (
+    projects: readonly Project[],
+    claimed: ReadonlySet<string>,
+    overlays: ReadonlyMap<string, string>,
+    trustCache: boolean,
+  ): readonly PendingUnit[] => {
+    const normalized = new Map(
+      [...overlays].map(([file, text]) => [toTypeScriptPath(file), text] as const),
+    );
+    return projects
+      .filter((project) => project.own.length > 0)
+      .map((project): PendingUnit => {
+        let unit: ProjectUnit | undefined;
+        let size: ProgramSize | undefined;
+        return {
+          tsconfig: project.tsconfigPath,
+          size: () => (size ??= programSize(project.parsed, project.own, normalized)),
+          open: () => (unit ??= unitOf(project, claimed, normalized, trustCache)),
+          release: () => {
+            unit = undefined;
+            previous.delete(project.tsconfigPath);
+            caches.delete(project.tsconfigPath);
+            released = true;
+          },
+        };
+      });
   };
 
   const build = (
@@ -6169,28 +6376,10 @@ export function createBackend({
     claimed: ReadonlySet<string>,
     overlays: ReadonlyMap<string, string>,
     trustCache: boolean,
-  ): readonly ProjectUnit[] => {
-    const normalized = new Map(
-      [...overlays].map(([file, text]) => [toTypeScriptPath(file), text] as const),
-    );
-    return projects
-      .filter((project) => project.own.length > 0)
-      .map((project): ProjectUnit => {
-        const record = cache?.programs.get(project.tsconfigPath);
-        const replayable =
-          record !== undefined &&
-          !previous.has(project.tsconfigPath) &&
-          !trustCache &&
-          record.inputs ===
-            recordInputs(programInputs(project.parsed, claimed), project.parsed.options) &&
-          replays(record.queries, replayHost(project.parsed.options, normalized));
-        return replayable
-          ? recordedUnit(project, claimed, record, normalized)
-          : buildUnit(project, claimed, normalized, trustCache);
-      });
-  };
+  ): readonly ProjectUnit[] =>
+    pendingUnits(projects, claimed, overlays, trustCache).map((pending) => pending.open());
 
-  const open = (overlays: ReadonlyMap<string, string>): readonly ProjectUnit[] => {
+  const pending = (overlays: ReadonlyMap<string, string>): readonly PendingUnit[] => {
     const entries = config.tsconfig.map((entry) => path.resolve(cwd, entry));
     const named = entries.map((entry) => displayPath(cwd, entry)).join("`, `");
     const { files: roots, unmatched } = expandTsconfigs(entries);
@@ -6216,14 +6405,18 @@ export function createBackend({
     });
     if (claimed.size === 0) throw new NothingToCheckError(named);
     last = { projects, claimed };
-    return build(projects, claimed, overlays, false);
+    return pendingUnits(projects, claimed, overlays, false);
   };
+  const open = (overlays: ReadonlyMap<string, string>): readonly ProjectUnit[] =>
+    pending(overlays).map((unit) => unit.open());
 
   return {
     open,
+    pending,
     release: () => {
       previous.clear();
       caches.clear();
+      released = true;
     },
     reopen: (overlays) =>
       last === undefined ? open(overlays) : build(last.projects, last.claimed, overlays, true),

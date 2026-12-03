@@ -85,6 +85,7 @@ function run(order: readonly (readonly [string, ReactSummary])[]): Finding[] {
     const ruleId = `react/${key}`;
     rule.check(new Map(order), {
       analyses: {},
+      analysisSummaries: () => new Map(),
       options: {
         memoProps: true,
         ignore: [],

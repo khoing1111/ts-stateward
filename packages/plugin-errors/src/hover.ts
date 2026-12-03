@@ -1,9 +1,9 @@
 import ts from "@stateward/core/typescript";
 import type { EditorContributions, Json } from "@stateward/core";
-import { FACT_RULES } from "./inference/deps.js";
+import { factSummaries } from "./inference/deps.js";
 import { resultLines } from "./inference/format.js";
 import { analyse } from "./inference/solve.js";
-import { TREE_RULES, boundaryLines, modelOf, throwsOf } from "./react/boundaries.js";
+import { TREE_RULES, boundaryLines, modelOf } from "./react/boundaries.js";
 
 type Hover = NonNullable<EditorContributions["hover"]>;
 
@@ -39,16 +39,14 @@ function isFunctionName(identifier: ts.Identifier): boolean {
  * not the project's own. On an error boundary's tag, what it catches (`boundaryLines`).
  */
 export const hover: Hover = (input) => {
+  const summaries = factSummaries(input);
+  if (summaries === undefined) return undefined;
   let trees: ReadonlyMap<string, Json> | undefined;
   for (const ruleId of TREE_RULES) trees ??= input.projectSummaries(ruleId);
   if (trees !== undefined) {
-    const lines = boundaryLines(modelOf(trees), input.sourceFile.fileName, input.offset);
+    const lines = boundaryLines(modelOf(trees, summaries), input.sourceFile.fileName, input.offset);
     if (lines !== undefined) return lines.join("\n\n");
   }
-  let summaries: ReadonlyMap<string, Json> | undefined;
-  for (const ruleId of FACT_RULES) summaries ??= input.projectSummaries(ruleId);
-  summaries ??= trees === undefined ? undefined : throwsOf(trees);
-  if (summaries === undefined) return undefined;
   const identifier = identifierAt(input.sourceFile, input.offset);
   if (identifier === undefined || !isFunctionName(identifier)) return undefined;
   const symbol = input.types.symbolAt(identifier);

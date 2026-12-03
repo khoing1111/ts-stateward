@@ -125,6 +125,70 @@ function setup(cache: ResultCache = emptyCache(), solve?: () => Json) {
 const messages = (result: { findings: readonly { message: string }[] }): string[] =>
   result.findings.map((finding) => finding.message);
 
+/**
+ * The publisher's own rule reading the analysis's summaries (`analysisSummaries`): it reports the
+ * length of every file the summaries hold, so it depends on more than the solved value.
+ */
+function ownReader(counts: Counts): Plugin {
+  const lengths: ProjectRule = {
+    kind: "project",
+    meta,
+    reads: ["measure/sizes"],
+    summarize: () => undefined,
+    check(_summaries, ctx) {
+      counts.checked++;
+      for (const [summarized, length] of ctx.analysisSummaries("measure/sizes")) {
+        ctx.report({
+          message: `length ${JSON.stringify(length)}`,
+          hint: "h",
+          location: { file: summarized, start: 0, end: 0 },
+        });
+      }
+    },
+  };
+  const plugin = publisher(counts);
+  return { ...plugin, rules: { ...plugin.rules, lengths } };
+}
+
+describe("analysis summaries", () => {
+  it("are read by the publisher's own rule, which is checked again when one changes", () => {
+    const counts: Counts = { summarized: 0, solved: 0, checked: 0 };
+    const config = configOf([ownReader(counts)], { "measure/lengths": "error" });
+    const checker = createChecker({ config, cwd: dir });
+    expect(messages(checker.check())).toEqual(["length 20", "length 20"]);
+    // a.ts is longer, but no file is long: the solved value is the same, the summaries are not.
+    const longer = checker.check(new Map([[file("a.ts"), "export const a = 11;\n"]]));
+    expect(messages(longer)).toEqual(["length 21", "length 20"]);
+    expect(counts.checked).toBe(2);
+  });
+
+  it("are refused to a rule of another pack, as a failure of that rule", () => {
+    const counts: Counts = { summarized: 0, solved: 0, checked: 0 };
+    const foreign: ProjectRule = {
+      kind: "project",
+      meta,
+      reads: ["measure/sizes"],
+      summarize: () => undefined,
+      check(_summaries, ctx) {
+        ctx.analysisSummaries("measure/sizes");
+      },
+    };
+    const config = configOf(
+      [publisher(counts), { name: "web", description: "web", rules: { foreign } }],
+      { "web/foreign": "error" },
+    );
+    const result = createChecker({ config, cwd: dir }).check();
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        kind: "failure",
+        ruleId: "web/foreign",
+        message:
+          "rule web/foreign failed: web/foreign asked for the summaries of measure/sizes: a rule reads the summaries only of an analysis it lists in `reads` and its own plugin publishes",
+      }),
+    ]);
+  });
+});
+
 describe("analyses", () => {
   it("run once per check for a rule that reads them, with the publisher's rules off", () => {
     const { counts, checker } = setup();

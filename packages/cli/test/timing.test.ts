@@ -20,9 +20,10 @@ async function run(argv: readonly string[]) {
 
 /** The rule ids of the timing report's table, in its order, and their times. */
 function ruleRows(text: string): { id: string; ms: number }[] {
-  return [...text.matchAll(/^ *([\d,]+) ms +[\d.]+% +[\d,]+ ms +[\d.]+ MB {2}(\S+)/gm)].map(
-    (match) => ({ id: match[2] ?? "", ms: Number((match[1] ?? "").replaceAll(",", "")) }),
-  );
+  return [...text.matchAll(/^ *([\d,]+) ms +[\d.]+% +[\d,]+ ms {2}(\S+)/gm)].map((match) => ({
+    id: match[2] ?? "",
+    ms: Number((match[1] ?? "").replaceAll(",", "")),
+  }));
 }
 
 describe("stateward check --timing", { timeout: 30_000 }, () => {
@@ -36,20 +37,16 @@ describe("stateward check --timing", { timeout: 30_000 }, () => {
     const summary = plain.stdout.replace(/\(\d+(?:\.\d+)? m?s/, "");
     expect(timed.stdout.slice(0, at).replace(/\(\d+(?:\.\d+)? m?s/, "")).toBe(summary);
     const timing = timed.stdout.slice(at);
-    for (const phase of [
-      "building programs",
-      "type checking",
-      "rules",
-      "in type questions",
-      "fingerprints",
-      "other",
-    ]) {
+    for (const phase of ["building programs", "type questions", "rules", "fingerprints", "other"]) {
       expect(timing).toMatch(new RegExp(`^ +${phase} +[\\d,]+ ms +[\\d.]+%`, "m"));
     }
-    // Each column says what it measures: no "heap" that is really allocation.
+    // Each column says what it measures; no per-rule memory that is really heap growth.
     expect(timing).toContain("share: of the whole check's time.");
-    expect(timing).toContain("allocated: memory the rule allocated");
-    expect(timing).not.toMatch(/\bheap\b/);
+    expect(timing).not.toContain("allocated");
+    // The memory a run needs: its peak, and the heap still live after the files.
+    expect(timing).toMatch(
+      /^Timing \(the check took [\d,]+ ms; peak memory [\d.]+ MB; live heap after the files [\d.]+ MB\):$/m,
+    );
     const rows = ruleRows(timing);
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.map((row) => row.ms)).toEqual([...rows.map((row) => row.ms)].sort((a, b) => b - a));
@@ -62,7 +59,7 @@ describe("stateward check --timing", { timeout: 30_000 }, () => {
       JSON.parse(timed.stdout);
     }).not.toThrow();
     expect(timed.stderr).toMatch(
-      /^\nTiming \(the check took [\d,]+ ms; peak memory [\d.]+ MB\):\n/,
+      /^\nTiming \(the check took [\d,]+ ms; peak memory [\d.]+ MB; live heap after the files [\d.]+ MB\):\n/,
     );
     // Fixes are tried only on request: then their time is said too.
     expect(timed.stderr).not.toMatch(/trying fixes/);

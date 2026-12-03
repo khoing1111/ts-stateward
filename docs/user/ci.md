@@ -123,7 +123,8 @@ not run in the last three runs on the project starts without cached results. To 
 configs cached, give each its own `STATEWARD_CACHE_DIR`.
 
 The results cache keeps under 200 MB (`STATEWARD_CACHE_MAX_MB`), dropping what was used longest
-ago. A package is known by its types, the packs' model and your `facts`; its code is not read, so
+ago. The results of the last run are always kept whole: when they alone take more than the limit,
+the run says so once, with their size, and the next run still checks no unchanged file. A package is known by its types, the packs' model and your `facts`; its code is not read, so
 nothing is cached about packages outside the project. A folder `~/.cache/stateward/packages` left
 by an earlier version can be deleted.
 
@@ -135,8 +136,12 @@ npx stateward cache stats
 
 ## Big projects
 
-stateward raises Node's memory limit itself, to 4 GB or three quarters of the machine's memory if
-that is less. If it still runs out, it says so and exits with 2. To give it more:
+stateward raises Node's memory limit itself, to 4 GB or three quarters of the machine's memory (or
+of a container's memory limit) if that is less. The check saves each file's results as it finishes
+them. If it runs out of memory, it starts once more from those results, with a limit half as large
+again when you set none and the machine has room. With `--no-cache` it saves nothing, so that
+second start checks every file again. If it runs out a second time, it says so, keeps what it
+saved for the next run, and exits with 2. To give it more:
 
 ```bash
 npx --no stateward check --format github --max-memory 6144
@@ -145,30 +150,59 @@ npx --no stateward check --format github --max-memory 6144
 Or set `maxMemory: 6144` in the config. Keep it below the machine's memory. `--max-memory` wins over
 `NODE_OPTIONS`, which wins over the config; `STATEWARD_NO_RESPAWN=1` keeps Node's own limit.
 
+### Less memory than the project needs
+
+A memory limit you set is also a budget the check plans for. Before building anything, stateward
+reads the project's files (a few seconds on a large one) and estimates from their size how many
+files one TypeScript type checker can take within it. It starts a new checker after each group of
+that many files, and prints the plan once:
+
+```text
+stateward: info: memory budget 3,328 MB: 16 slices of about 677 files
+```
+
+The findings are the same with any number of slices; more slices use less memory and take longer
+(on a project of 10,822 files: 127 s and 4.5 GB with one checker, 267 s and 3.43 GB in 16 slices).
+The plan depends only on the project and the budget, so the same budget gives the same plan on
+every machine.
+
+Reading the project is not split, so a budget has a minimum. Below it, the check stops before it
+starts, exits with 2, and gives the budget it needs:
+
+```text
+stateward: memory budget 3,072 MB is below the 3,328 MB `tsconfig.json` needs: 21,612 files to parse and bind, 97 million characters
+  = fix: set `--max-memory 3328` or `maxMemory: 3328` in the config, or more
+```
+
+With several tsconfig files, stateward checks one project at a time and lets it go before the
+next, so the largest project decides the memory, not their sum.
+
 ## Why is it slow?
 
 `check --timing` prints where the time went after the summary:
 
 ```text
-Timing (the check took 24,213 ms; peak memory 1840.5 MB):
-  building programs        2,950 ms   12.2%  parsing and binding
-  type checking           11,240 ms   46.4%  the first answer to each type question, shared by every rule
-  rules                    8,590 ms   35.5%  their own work
-    in type questions      1,170 ms    4.8%  asked again, answered from what was checked
+Timing (the check took 26,562 ms; peak memory 1076.7 MB; live heap after the files 805.9 MB):
+  building programs        1,880 ms    7.1%  parsing and binding
+  type questions          15,081 ms   56.8%  the type checking the rules ask for, shared by every rule
+  rules                    8,210 ms   30.9%  their own work
   ...
-       time  share       type  allocated  rule
-   1,104 ms   4.6%     310 ms   410.2 MB  errors/catch-misses-error (summarize 820 ms, check 284 ms); 513 files
+       time  share       type  rule
+   1,353 ms   5.1%   7,352 ms  ownership/state-written-outside-owner (summarize 1,319 ms, check 34 ms); 555 files
+   1,283 ms   4.8%   1,046 ms  errors/throws (summarize 1,014 ms, check 268 ms); 555 files
 ```
 
-- **type checking** is the work TypeScript does the first time a rule asks about a node or a
-  symbol. Every rule after it reuses that work, so it is shown once, not in the line of the rule
-  that happened to ask first.
-- Each rule's **time** is its own work: its code, and the type questions it asks that were asked
-  before (**type**). The **type** column is the measured time of those repeated questions, not an
-  estimate of what TypeScript reuses. Turning a rule off saves its line, and part of the type
-  checking only when no other rule asks the same questions.
-- **allocated** is memory allocated while the rule ran, mostly freed again. **peak memory** is the
-  most the process held.
+- **peak memory** is the most the process held. It follows the heap limit: under a higher limit
+  the garbage collector runs later, so the peak is higher for the same work.
+- **live heap after the files** is what was still in use after a full garbage collection, read
+  when each project's files were checked, before its program was let go: the largest reading
+  (the program, its type checker and the results so far). It is close to what the check needs.
+  `--timing` forces those collections, which take a moment that "the check took" leaves out.
+- **type questions** is the time rules spend asking TypeScript about types. The first question
+  about a node or a symbol does the type checking; later questions reuse it, whichever rule asks.
+- Each rule's **time** is its own work, outside type questions; **type** is its time in type
+  questions, the type checking it was first to ask for included. Turning a rule off saves its
+  time, and part of its type time only when no other rule asks the same questions.
 
 The first run after copying or cloning a project can be much slower in building programs: the
 operating system reads its files from disk for the first time. Compare timings on a second run.

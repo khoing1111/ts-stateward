@@ -174,7 +174,7 @@ export const COMMAND_HELP = {
   cache: {
     usage: "cache stats|clean [--cwd <dir>]",
     summary:
-      "Show the size of, or delete, the cache of this project's earlier results (at most 200 MB, or STATEWARD_CACHE_MAX_MB). Past its limit, the cache drops what was used longest ago.",
+      "Show the size of, or delete, the cache of this project's earlier results (its limit is 200 MB, or STATEWARD_CACHE_MAX_MB). Past its limit, the cache drops what was used longest ago, never the last run's results.",
     options: [CWD],
     example: ["stateward cache clean", "free the space it uses"],
   },

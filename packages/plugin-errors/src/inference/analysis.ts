@@ -1,6 +1,6 @@
 import type { AnalysisContext, FactKey, Json, Location, PluginAnalysis } from "@stateward/core";
 import { builtinName, builtinParent, isBuiltin } from "./builtins.js";
-import { summarizeOnce } from "./project.js";
+import { summarizeWithPackages } from "./project.js";
 import { analyse } from "./solve.js";
 import type { Analysis, Source, Thrown, UnknownFact } from "./solve.js";
 import type { ClassFact, Effect } from "./summary.js";
@@ -287,6 +287,6 @@ function classesOf(
 
 /** `Plugin.analyses.throws` of the errors pack. */
 export const throws: PluginAnalysis = {
-  summarize: (ctx: AnalysisContext) => summarizeOnce(ctx),
+  summarize: (ctx: AnalysisContext) => summarizeWithPackages(ctx),
   solve: throwsAnalysis,
 };

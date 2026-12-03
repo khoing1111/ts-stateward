@@ -1726,6 +1726,14 @@ export type ProjectContext<O extends Options = Options, A extends Analyses = Ana
    * runs only when every one of them is there. `{}` for a rule that reads none.
    */
   readonly analyses: A;
+  /**
+   * The per-file summaries of an analysis the rule reads that its own plugin publishes, as that
+   * analysis's `solve` receives them: the same map for every rule of the plugin in one check, so
+   * a pack's rules share one copy of the facts instead of each keeping its own. The format of the
+   * summaries is the plugin's own; a rule of another plugin reads only `analyses` (and is refused
+   * here). The rule is checked again when any of these summaries changes.
+   */
+  analysisSummaries(id: Extract<keyof A, string>): ReadonlyMap<string, Json>;
   report(problem: {
     message: string;
     hint: string;
@@ -1845,7 +1853,11 @@ export type ProjectRule<
    */
   silentReason?(
     summaries: ReadonlyMap<string, Summary>,
-    ctx: { readonly options: OptionsOf<S> },
+    ctx: {
+      readonly options: OptionsOf<S>;
+      /** As `ProjectContext.analysisSummaries`: empty when the analysis did not run. */
+      analysisSummaries(id: Extract<keyof A, string>): ReadonlyMap<string, Json>;
+    },
   ): string | undefined;
 };
 
@@ -1916,7 +1928,8 @@ export type EditorContributions = {
      * The summaries a project rule produced in the last full `check` (JSON, by file), or undefined
      * when that rule did not run or no full check ran yet. The same `Map` object is handed out
      * until a full check produces different summaries, so a plugin may cache what it derives
-     * from it.
+     * from it. An analysis's id (`errors/throws`) gives the analysis's summaries, when a rule
+     * read it in that check.
      */
     projectSummaries(ruleId: string): ReadonlyMap<string, Json> | undefined;
   }): string | undefined;

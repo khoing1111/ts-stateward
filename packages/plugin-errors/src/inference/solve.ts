@@ -1,4 +1,4 @@
-import { createPropagationMemo, propagate } from "@stateward/core";
+import { createPropagationMemo, propagate, summaryHash } from "@stateward/core";
 import type { FactNeed, Json, Location, UnnamedFact } from "@stateward/core";
 import { builtinParent, isBuiltin } from "./builtins.js";
 import { ANONYMOUS, REASON } from "./summarize.js";
@@ -554,9 +554,10 @@ const memo = createPropagationMemo<Input, Result>();
 const analyses = new WeakMap<ReadonlyMap<string, Json>, Analysis>();
 
 /**
- * The summaries of the last analysis, by their JSON text. Each rule of the pack (and the hover)
- * receives its own parsed copy of the same facts; mapping equal texts to one object lets the
- * second rule, and the next full pass, find the facts unchanged by identity.
+ * The summaries of the last analysis, by the engine's hash of their JSON text (`summaryHash`), or
+ * the text itself for a value the engine did not hand out (a test's). A summary the next full
+ * pass computes again from an unchanged file is a new object with the same hash: mapping it to
+ * the last one lets the solve find the facts unchanged by identity.
  */
 let canonical = new Map<string, ThrowsSummary>();
 let last:
@@ -572,9 +573,9 @@ export function analyse(summaries: ReadonlyMap<string, Json>): Analysis {
   for (const [file, value] of summaries) {
     const parsed = readSummary(value);
     if (parsed === undefined || typeof value !== "object" || value === null) continue;
-    const text = textOf(value);
-    const summary = canonical.get(text) ?? next.get(text) ?? parsed;
-    next.set(text, summary);
+    const key = summaryHash(value) ?? textOf(value);
+    const summary = canonical.get(key) ?? next.get(key) ?? parsed;
+    next.set(key, summary);
     files.push(file);
     read.push(summary);
   }

@@ -28,6 +28,7 @@ import {
 } from "./severity.js";
 import { matchingOverrides } from "./overrides.js";
 import { unmatchedFacts } from "./package-facts.js";
+import type { FactKeyCheck } from "./package-facts.js";
 import { factsGate } from "./facts-versions.js";
 import type { FactsGate } from "./facts-versions.js";
 import { defaults, packExcludes } from "./config.js";
@@ -165,14 +166,57 @@ export function missingTypesReason(library: string): string {
 }
 
 /**
- * What the run cannot check as a whole (`CheckResult.notes`): the rules among `rules` whose
- * library's types do not resolve in some project with files that import it, and the projects without
- * `strictNullChecks`, and the test-runner configs whose test files could not be read. Undefined
- * when there is nothing to say.
+ * What one project tells about the run as a whole (`notesOf`): asked of its program, so taken
+ * before the program is let go.
+ */
+type UnitNotes = {
+  readonly tsconfig: string;
+  readonly files: readonly string[];
+  readonly strictNullChecks: boolean;
+  readonly unreadTestConfigs: readonly string[];
+  /** The rules among the run's whose library's types do not resolve here though files import it. */
+  readonly missing: readonly { readonly library: string; readonly id: string }[];
+  /** What the config's `facts` keys resolve to here; undefined without facts or files. */
+  readonly factKeys: readonly FactKeyCheck[] | undefined;
+};
+
+function unitNotes(
+  unit: ProjectUnit,
+  rules: readonly { id: string; rule: Rule }[],
+  facts: PackageFactsConfig,
+): UnitNotes {
+  const missing: { library: string; id: string }[] = [];
+  if (unit.files.length > 0) {
+    for (const entry of rules) {
+      const needs = entry.rule.meta.needsTypes;
+      if (needs === undefined || needs.modules.some((module) => unit.typesResolve(module)))
+        continue;
+      // A project that uses none of the library's modules has nothing for the rule to check:
+      // installing the types would not change that, so there is nothing to say.
+      if (!needs.modules.some((module) => unit.importsModule(module))) continue;
+      missing.push({ library: needs.library, id: entry.id });
+    }
+  }
+  return {
+    tsconfig: unit.tsconfig,
+    files: unit.files,
+    strictNullChecks: unit.strictNullChecks,
+    unreadTestConfigs: unit.unreadTestConfigs,
+    missing,
+    // A line one project's types resolve is matched (0041: keys resolve through the type checker).
+    factKeys:
+      Object.keys(facts).length === 0 || unit.files.length === 0 ? undefined : unit.factKeys(facts),
+  };
+}
+
+/**
+ * What the run cannot check as a whole (`CheckResult.notes`), from each project's `unitNotes`:
+ * the rules whose library's types do not resolve in some project with files that import it, the
+ * projects without `strictNullChecks`, and the test-runner configs whose test files could not be
+ * read. Undefined when there is nothing to say.
  */
 function notesOf(
-  units: readonly ProjectUnit[],
-  rules: readonly { id: string; rule: Rule }[],
+  units: readonly UnitNotes[],
   facts: PackageFactsConfig,
   gate: FactsGate,
 ): CheckNotes | undefined {
@@ -183,23 +227,14 @@ function notesOf(
     if (unit.files.length === 0) continue;
     if (!unit.strictNullChecks) looseNulls.push(unit.tsconfig);
     for (const file of unit.unreadTestConfigs) unreadTestConfigs.add(file);
-    for (const entry of rules) {
-      const needs = entry.rule.meta.needsTypes;
-      if (needs === undefined || needs.modules.some((module) => unit.typesResolve(module)))
-        continue;
-      // A project that uses none of the library's modules has nothing for the rule to check:
-      // installing the types would not change that, so there is nothing to say.
-      if (!needs.modules.some((module) => unit.importsModule(module))) continue;
-      const ids = missing.get(needs.library) ?? new Set<string>();
-      ids.add(entry.id);
-      missing.set(needs.library, ids);
+    for (const { library, id } of unit.missing) {
+      const ids = missing.get(library) ?? new Set<string>();
+      ids.add(id);
+      missing.set(library, ids);
     }
   }
-  // A line one project's types resolve is matched (0041: keys resolve through the type checker).
   const matched = unmatchedFacts(
-    Object.keys(facts).length === 0
-      ? []
-      : units.filter((unit) => unit.files.length > 0).map((unit) => unit.factKeys(facts)),
+    units.flatMap((unit) => (unit.factKeys === undefined ? [] : [unit.factKeys])),
     facts,
   );
   // The config's facts a project's version leaves out, once each: by the first file of each project.
@@ -239,7 +274,9 @@ function notesOf(
 }
 
 /** The own files of the projects without `strictNullChecks`. */
-function looseNullFiles(units: readonly ProjectUnit[]): ReadonlySet<string> {
+function looseNullFiles(
+  units: readonly Pick<ProjectUnit, "strictNullChecks" | "files">[],
+): ReadonlySet<string> {
   return new Set(units.flatMap((unit) => (unit.strictNullChecks ? [] : unit.files)));
 }
 
@@ -771,14 +808,15 @@ function fileContext(
 function projectContext(
   entry: ActiveRule,
   findings: Finding[],
-  marks: RuleMark[] = [],
-  analyses: Readonly<Record<string, Json>> = {},
-  unstated: UnstatedPlace[] = [],
+  marks: RuleMark[],
+  read: { analyses: Readonly<Record<string, Json>>; summaries: AnalysisSummaries },
+  unstated: UnstatedPlace[],
 ): ProjectContext {
   const { id, options } = entry;
   return {
     options,
-    analyses,
+    analyses: read.analyses,
+    analysisSummaries: read.summaries,
     unstated({ location, needs, unnamed }) {
       unstated.push({
         ruleId: id,
@@ -916,7 +954,7 @@ function unstatedAtTheirFiles(
  * Where a project rule's failure is reported: the configured tsconfig when there is one, else the
  * first project's (a glob names no single file).
  */
-function failureFile(config: Config, cwd: string, units: readonly ProjectUnit[]): string {
+function failureFile(config: Config, cwd: string, units: readonly { tsconfig: string }[]): string {
   const [first] = config.tsconfig;
   if (first !== undefined && !isGlob(first)) return path.resolve(cwd, first);
   return units[0]?.tsconfig ?? config.configDir;
@@ -1031,7 +1069,7 @@ export type FilePhase = {
 export function runFilePhase(
   config: Config,
   cwd: string,
-  units: readonly ProjectUnit[],
+  units: readonly UnitSource[],
   selection: RuleSelection = { kind: "configured" },
   cache?: ResultCache,
   ignores = true,
@@ -1072,19 +1110,69 @@ export function drain<T>(steps: Generator<CheckProgress, T, undefined>): T {
   }
 }
 
+/**
+ * How many own files of a project share one type checker: after that many files the project
+ * starts a new checker on the same parsed program (`ProjectUnit.renewChecker`), so what the old
+ * one computed can be collected. The slices follow the file list, so the same input gives the same
+ * slices.
+ */
+export type CheckerSlicing = {
+  /** Files per checker in the project of `tsconfig`; undefined keeps one checker for the project. */
+  readonly filesPerChecker: (tsconfig: string) => number | undefined;
+  /**
+   * For tests only: the projects and their files in reverse order, to show that what a rule
+   * reports on a file does not depend on what the checker answered before.
+   */
+  readonly reversed?: true;
+};
+
+/**
+ * One project of a run, as the file phase reaches it: `open` builds its program (or hands the one
+ * built already), and `release` lets it go once the phase is done with its files, so a run that
+ * keeps no program holds one project's at a time.
+ */
+export type UnitSource = {
+  readonly tsconfig: string;
+  /** The unit when it is built already: its files count in the progress from the start. */
+  readonly built?: ProjectUnit;
+  open(): ProjectUnit;
+  release(): void;
+};
+
+/** Units built already, kept after the phase (`release` lets nothing go). */
+export function builtSources(units: readonly ProjectUnit[]): readonly UnitSource[] {
+  return units.map((unit) => ({
+    tsconfig: unit.tsconfig,
+    built: unit,
+    open: () => unit,
+    release: () => undefined,
+  }));
+}
+
 /** `runFilePhase`, one file per step. */
 export function filePhaseRun(
   config: Config,
   cwd: string,
-  units: readonly ProjectUnit[],
+  units: readonly UnitSource[],
   selection: RuleSelection = { kind: "configured" },
   cache?: ResultCache,
   ignores = true,
   timing?: TimingRecorder,
+  slicing?: CheckerSlicing,
 ): PhaseRun<FilePhase> {
   const nextFiles = new Map<string, FileEntry>();
   return {
-    steps: filePhaseSteps(config, cwd, units, selection, nextFiles, cache, ignores, timing),
+    steps: filePhaseSteps(
+      config,
+      cwd,
+      units,
+      selection,
+      nextFiles,
+      cache,
+      ignores,
+      timing,
+      slicing,
+    ),
     abandon: () => {
       if (cache === undefined || nextFiles.size === 0) return;
       // Each entry is keyed by its file's fingerprint, so it is reused only while that holds.
@@ -1097,15 +1185,17 @@ export function filePhaseRun(
 function* filePhaseSteps(
   config: Config,
   cwd: string,
-  units: readonly ProjectUnit[],
+  units: readonly UnitSource[],
   selection: RuleSelection,
   /** This run's cache entries, by file; read by `abandon` when the run stops early. */
   nextFiles: Map<string, FileEntry>,
   cache: ResultCache | undefined,
   ignores: boolean,
   timing: TimingRecorder | undefined,
+  slicing: CheckerSlicing | undefined,
 ): Generator<CheckProgress, FilePhase, undefined> {
-  const total = units.reduce((sum, unit) => sum + unit.files.length, 0);
+  // A project built when the phase reaches it adds its files then.
+  let total = units.reduce((sum, source) => sum + (source.built?.files.length ?? 0), 0);
   const sets = ruleSets(config, selection);
   const rules = sets.anywhere;
   const testFiles = config.replacesDefaultExclude
@@ -1138,15 +1228,23 @@ function* filePhaseSteps(
   );
   const analysisFailures = new Map<string, AnalysisFailure>();
 
-  for (const unit of units) {
+  const opened: UnitNotes[] = [];
+  for (const source of slicing?.reversed === true ? [...units].reverse() : units) {
+    const unit =
+      timing === undefined ? source.open() : timed(timing, "program", () => source.open());
+    if (source.built === undefined) total += unit.files.length;
     fileCount += unit.files.length;
-    for (const file of unit.files) {
+    const perChecker = slicing?.filesPerChecker(unit.tsconfig);
+    const files = slicing?.reversed === true ? [...unit.files].reverse() : unit.files;
+    for (const [at, file] of files.entries()) {
+      if (perChecker !== undefined && at > 0 && at % perChecker === 0) unit.renewChecker();
       if (testFiles !== undefined) {
         const relative = path.relative(cwd, file).split(path.sep).join("/");
         const hit = testFiles.find((entry) => entry.matches(relative));
         if (hit !== undefined)
           testsByPattern.set(hit.pattern, (testsByPattern.get(hit.pattern) ?? 0) + 1);
       }
+      cache?.progress?.started(file);
       const fingerprint =
         cache === undefined
           ? undefined
@@ -1299,17 +1397,24 @@ function* filePhaseSteps(
         if (result.summary !== undefined) analysisSummaries.get(run.id)?.set(file, result.summary);
       }
       if (fingerprint !== undefined) {
-        nextFiles.set(file, {
+        const next = {
           fingerprint,
           rules: results,
           reads: readsAfter(unit, file, holding, results),
-        });
+        };
+        nextFiles.set(file, next);
+        cache?.progress?.finished(file, next);
       }
       done += 1;
       yield { phase: "files", done, total };
     }
+    if (timing?.secondPass === true) secondPass(unit, sets, timing);
+    // Everything the run needs of this program, asked before it is let go.
+    opened.push(unitNotes(unit, rules, config.facts));
+    timing?.filesDone();
+    source.release();
   }
-  if (timing?.secondPass === true) secondPass(units, sets, timing);
+  if (slicing?.reversed === true) opened.reverse();
   if (cache !== undefined) {
     // Only the files of this run: a deleted or excluded file's results go.
     if (cache.files.size !== nextFiles.size) cache.changed = true;
@@ -1328,11 +1433,11 @@ function* filePhaseSteps(
     testsByPattern: testFiles === undefined ? undefined : testsByPattern,
     tsconfigLocation: { file: failureFile(config, cwd, units), start: 0, end: 0 },
     projects:
-      units.length > 1
-        ? units.map((unit) => ({ tsconfig: unit.tsconfig, files: unit.files.length }))
+      opened.length > 1
+        ? opened.map((unit) => ({ tsconfig: unit.tsconfig, files: unit.files.length }))
         : undefined,
-    notes: notesOf(units, rules, config.facts, sets.gate),
-    looseNulls: looseNullFiles(units),
+    notes: notesOf(opened, config.facts, sets.gate),
+    looseNulls: looseNullFiles(opened),
     silenced,
     stated,
     ledger: {
@@ -1394,6 +1499,13 @@ export function* projectPhaseSteps(
     cache,
     timing,
   );
+  // An analysis's summaries, for the editor contributions and `silentReason` of its publisher.
+  for (const run of sets.analyses) {
+    keepSummaries?.set(run.id, () => {
+      const found = analysisOf(run.id);
+      return found?.kind === "solved" ? found.summaries() : new Map();
+    });
+  }
   let done = 0;
   let previous: string | undefined;
   for (const entry of rules) {
@@ -1444,7 +1556,16 @@ export function* projectPhaseSteps(
     const runCheck = (): ReadonlyMap<string, Json> => {
       const asJson = summaryMap(sorted);
       keepSummaries?.set(entry.id, () => asJson);
-      rule.check(asJson, projectContext(entry, own, settled, read.values(), ownUnstated));
+      rule.check(
+        asJson,
+        projectContext(
+          entry,
+          own,
+          settled,
+          { analyses: read.values(), summaries: read.summaries },
+          ownUnstated,
+        ),
+      );
       return asJson;
     };
     try {
@@ -1518,8 +1639,34 @@ export function* projectPhaseSteps(
 
 /** An analysis solved for this check: its fingerprint, and its value when a rule needs it. */
 type Solved =
-  | { readonly kind: "solved"; readonly fingerprint: string; readonly value: () => Json }
+  | {
+      readonly kind: "solved";
+      readonly fingerprint: string;
+      readonly value: () => Json;
+      /** Hash of its summaries, by file (`AnalysisEntry.inputs`). */
+      readonly inputs: string;
+      /** Its summaries, one map per check (`ProjectContext.analysisSummaries`). */
+      readonly summaries: () => ReadonlyMap<string, Json>;
+    }
   | { readonly kind: "failed"; readonly error: unknown; readonly file?: string };
+
+/** `ProjectContext.analysisSummaries` of one rule. */
+type AnalysisSummaries = (id: string) => ReadonlyMap<string, Json>;
+
+/** A rule asked for the summaries of an analysis it may not read them of. */
+class AnalysisSummariesError extends Error {
+  constructor(ruleId: string, id: string) {
+    super(
+      `${ruleId} asked for the summaries of ${id}: a rule reads the summaries only of an analysis it lists in \`reads\` and its own plugin publishes`,
+    );
+    this.name = "AnalysisSummariesError";
+  }
+}
+
+/** Whether `id` (`"<plugin>/<name>"`) is an analysis of `plugin`. */
+function publishes(plugin: string, id: string): boolean {
+  return id.slice(0, id.indexOf("/")) === plugin;
+}
 
 /**
  * Each analysis of the run, solved at most once and only when a rule asks: an analysis whose
@@ -1549,26 +1696,41 @@ function solvedAnalyses(
     }
     const sorted = [...(summaries.get(id) ?? [])].sort(([a], [b]) => compareText(a, b));
     const inputs = sha1(sorted.map(([file, summary]) => `${file}\u0000${summary.hash}`).join("\n"));
+    const before = cache?.analyses.get(run.key);
+    const kept = before?.inputs === inputs ? before : undefined;
+    // One map for `solve` and the publisher's rules, kept with the entry while it holds.
+    let map: ReadonlyMap<string, Json> | undefined;
+    const summariesNow = (): ReadonlyMap<string, Json> => {
+      map ??= kept === undefined ? summaryMap(sorted) : (kept.summaries ??= summaryMap(sorted));
+      return map;
+    };
     const solve = (): Json => {
-      const solveNow = (): Json => deepFreeze(run.analysis.solve(summaryMap(sorted)));
+      const solveNow = (): Json => deepFreeze(run.analysis.solve(summariesNow()));
       return timing === undefined ? solveNow() : timing.projectSide(id, solveNow);
     };
     let solved: Solved;
-    const before = cache?.analyses.get(run.key);
     try {
-      if (before?.inputs === inputs) {
-        const entry = before;
+      if (kept !== undefined) {
+        const entry = kept;
         solved = {
           kind: "solved",
           fingerprint: entry.fingerprint,
           value: () => (entry.value ??= solve()),
+          inputs,
+          summaries: summariesNow,
         };
       } else {
         const value = solve();
         const fingerprint = sha1(JSON.stringify(value));
-        cache?.analyses.set(run.key, { inputs, fingerprint, value });
+        cache?.analyses.set(run.key, { inputs, fingerprint, value, summaries: summariesNow() });
         if (cache !== undefined) cache.changed = true;
-        solved = { kind: "solved", fingerprint, value: () => value };
+        solved = {
+          kind: "solved",
+          fingerprint,
+          value: () => value,
+          inputs,
+          summaries: summariesNow,
+        };
       }
     } catch (error) {
       cache?.analyses.delete(run.key);
@@ -1594,11 +1756,17 @@ function readAnalyses(
       readonly kind: "run";
       readonly fingerprints: readonly string[];
       values(): Readonly<Record<string, Json>>;
+      readonly summaries: AnalysisSummaries;
     }
   | { readonly kind: "not-run"; readonly findings: readonly Finding[] } {
   const reads = entry.rule.kind === "project" ? (entry.rule.reads ?? []) : [];
   const missing: Finding[] = [];
-  const solved: { id: string; fingerprint: string; value: () => Json }[] = [];
+  const solved: {
+    id: string;
+    fingerprint: string;
+    value: () => Json;
+    summaries?: () => ReadonlyMap<string, Json>;
+  }[] = [];
   for (const id of reads) {
     const found = analysisOf(id);
     if (found === undefined) {
@@ -1615,6 +1783,14 @@ function readAnalyses(
       const at = found.file === undefined ? location : { file: found.file, start: 0, end: 0 };
       const failure = failureFinding(entry, at, found.error);
       missing.push({ ...failure, message: `${failure.message} (in analysis ${id})` });
+    } else if (publishes(entry.plugin, id)) {
+      // Its own plugin's rule may read the summaries, so its results hold only while they do.
+      solved.push({
+        id,
+        fingerprint: `${found.fingerprint}\u0000${found.inputs}`,
+        value: found.value,
+        summaries: found.summaries,
+      });
     } else {
       solved.push({ id, fingerprint: found.fingerprint, value: found.value });
     }
@@ -1624,6 +1800,11 @@ function readAnalyses(
     kind: "run",
     fingerprints: solved.map((one) => `${one.id}\u0000${one.fingerprint}`),
     values: () => Object.fromEntries(solved.map((one) => [one.id, one.value()])),
+    summaries: (id) => {
+      const summaries = solved.find((one) => one.id === id)?.summaries;
+      if (summaries === undefined) throw new AnalysisSummariesError(entry.id, id);
+      return summaries();
+    },
   };
 }
 
@@ -1747,18 +1928,16 @@ function limitPerRuleAndFile(sorted: readonly Finding[]): {
  * cost with the type checker warm (`RuleCost.warmMs`), for benchmarks. In file order, as the check
  * ran them, so a rule's memo of the last file is as cold as it was then.
  */
-function secondPass(units: readonly ProjectUnit[], sets: RuleSets, timing: TimingRecorder): void {
-  for (const unit of units) {
-    for (const file of unit.files) {
-      const sourceFile = unit.sourceFile(file);
-      if (sourceFile === undefined) continue;
-      const same = new Map<string, CachedSummary>();
-      const types = timing.timedTypes(unit.typesFor(file));
-      for (const entry of sets.forFile(file)) {
-        timing.warmSide(entry.id, entry.rule.kind, () => {
-          runOnFile(entry, sourceFile, types, same, []);
-        });
-      }
+function secondPass(unit: ProjectUnit, sets: RuleSets, timing: TimingRecorder): void {
+  for (const file of unit.files) {
+    const sourceFile = unit.sourceFile(file);
+    if (sourceFile === undefined) continue;
+    const same = new Map<string, CachedSummary>();
+    const types = timing.timedTypes(unit.typesFor(file));
+    for (const entry of sets.forFile(file)) {
+      timing.warmSide(entry.id, entry.rule.kind, () => {
+        runOnFile(entry, sourceFile, types, same, []);
+      });
     }
   }
 }
@@ -1896,7 +2075,13 @@ export function silentReasons(
     if (entry.rule.kind !== "project") continue;
     const own = summaries.get(entry.id);
     if (own === undefined) continue;
-    const reason = entry.rule.silentReason?.(own(), { options: entry.options });
+    const reason = entry.rule.silentReason?.(own(), {
+      options: entry.options,
+      analysisSummaries: (id) => {
+        if (!publishes(entry.plugin, id)) throw new AnalysisSummariesError(entry.id, id);
+        return summaries.get(id)?.() ?? new Map();
+      },
+    });
     if (reason !== undefined) reasons.set(entry.id, reason);
   }
   return reasons;

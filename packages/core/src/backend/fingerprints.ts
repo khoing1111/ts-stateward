@@ -13,7 +13,8 @@ import { stronglyConnectedComponents } from "../graph.js";
  *   the file's *shape* (`shapeText`), with how each import resolved (adding a file can change
  *   where an import goes);
  * - everything global: TypeScript's lib files, script files (no import or export), files with
- *   `declare global` or `declare module "…"`, and the compiler options;
+ *   `declare global` or `declare module "…"` (an own module's blocks alone when they name nothing
+ *   of its scope: `augmentationText`), and the compiler options;
  * - the package each file belongs to (`TypeQueries.packageOf`): a rule may tell a library by the
  *   name in its package.json, so renaming a package changes what it decides;
  * - for an own file, the packages its package.json depends on (`TypeQueries.dependenciesOf`): a
@@ -227,7 +228,67 @@ export function shapeHash(sourceFile: ts.SourceFile): string {
 
 const TYPESCRIPT_SOURCE = /\.(?:[cm]?ts|tsx)$/;
 
-type Stripped = "block" | "expression";
+/**
+ * What a left-out body or initializer leaves in the shape: `{}` for a block, `__stripped` for an
+ * expression, or the values a body returns (`returnedValues`).
+ */
+type Stripped = "block" | "expression" | { readonly returns: string };
+
+/** What a returned expression is, when its type does not depend on anything around it. */
+function returnedValue(expression: ts.Expression): string | undefined {
+  let at = expression;
+  while (ts.isParenthesizedExpression(at)) at = at.expression;
+  if (ts.isJsxElement(at) || ts.isJsxSelfClosingElement(at) || ts.isJsxFragment(at)) return "jsx";
+  if (at.kind === ts.SyntaxKind.NullKeyword) return "null";
+  if (at.kind === ts.SyntaxKind.TrueKeyword) return "true";
+  if (at.kind === ts.SyntaxKind.FalseKeyword) return "false";
+  if (ts.isIdentifier(at) && at.text === "undefined") return "undefined";
+  return undefined;
+}
+
+/**
+ * The values a function body without a declared return type returns, sorted and each once, when
+ * they alone decide its inferred return type (a React component's, mostly): an expression body
+ * that is one of them, or a block whose last statement is a `return`, with no `yield`, no bare
+ * `return;`, no binding named `undefined`, and every `return` giving JSX (an element, a fragment,
+ * a self-closing element), `null`, `undefined`, `true` or `false`. Undefined otherwise: the body
+ * then stays in the shape. The type of a JSX expression does not depend on what it holds, and the
+ * end of such a body cannot be reached, so the type is the union of these values.
+ */
+function returnedValues(body: ts.ConciseBody): string | undefined {
+  if (!ts.isBlock(body)) return returnedValue(body);
+  const last = body.statements.at(-1);
+  if (last === undefined || !ts.isReturnStatement(last)) return undefined;
+  const values = new Set<string>();
+  /** Whether `node` keeps the return type decided by `values`; adds the values it returns. */
+  const decides = (node: ts.Node): boolean => {
+    if (ts.isFunctionLike(node)) {
+      // Its own returns and yields are its own; its name and parameters are still this body's.
+      const own = "body" in node ? node.body : undefined;
+      return !ts.forEachChild(node, (child) => (child === own ? undefined : !decides(child)));
+    }
+    if (ts.isYieldExpression(node)) return false;
+    if (
+      (ts.isVariableDeclaration(node) ||
+        ts.isParameter(node) ||
+        ts.isBindingElement(node) ||
+        ts.isFunctionDeclaration(node) ||
+        ts.isClassDeclaration(node)) &&
+      node.name !== undefined &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "undefined"
+    ) {
+      return false;
+    }
+    if (ts.isReturnStatement(node)) {
+      const value = node.expression === undefined ? undefined : returnedValue(node.expression);
+      if (value === undefined) return false;
+      values.add(value);
+    }
+    return !ts.forEachChild(node, (child) => !decides(child) || undefined);
+  };
+  return decides(body) ? [...values].sort().join(",") : undefined;
+}
 
 /** The names a top-level statement declares when nothing outside the module sees it unless named. */
 function localNames(statement: ts.Statement): readonly string[] | undefined {
@@ -303,7 +364,9 @@ function jsDocTexts(node: ts.Node, text: string, into: string[]): void {
  * `/// <reference …/>`). The offset of a top-level `X.y = …` is not kept: the qualified id of `y`
  * counts the same-named ones before it (qualified-ids.ts), which the statements' tokens show.
  *
- * A function without a declared return type keeps its body: its type is inferred from it.
+ * A function without a declared return type keeps its body: its type is inferred from it. Unless
+ * it only returns JSX, `null`, `undefined` or a boolean literal (`returnedValues`, a React
+ * component mostly): then it keeps those values instead.
  */
 export function shapeText(sourceFile: ts.SourceFile): string | undefined {
   if (
@@ -342,7 +405,12 @@ export function shapeText(sourceFile: ts.SourceFile): string | undefined {
   const visit = (node: ts.Node): void => {
     const kind = stripped.get(node);
     if (kind !== undefined) {
-      tokens += kind === "block" ? "{} " : "__stripped ";
+      tokens +=
+        kind === "block"
+          ? "{} "
+          : kind === "expression"
+            ? "__stripped "
+            : `__returns(${kind.returns}) `;
       return;
     }
     if (ts.isIdentifier(node)) {
@@ -368,6 +436,16 @@ export function shapeText(sourceFile: ts.SourceFile): string | undefined {
       node.body !== undefined
     ) {
       strip(node.body, bodyKind(node.body));
+    } else if (
+      (ts.isFunctionDeclaration(node) ||
+        ts.isMethodDeclaration(node) ||
+        ts.isGetAccessorDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isArrowFunction(node)) &&
+      node.body !== undefined
+    ) {
+      const returns = returnedValues(node.body);
+      if (returns !== undefined) strip(node.body, { returns });
     } else if (ts.isSetAccessorDeclaration(node) || ts.isConstructorDeclaration(node)) {
       strip(node.body, "block");
     } else if (ts.isClassStaticBlockDeclaration(node)) {
@@ -669,6 +747,92 @@ function affectsGlobalScope(program: ts.Program, sourceFile: ts.SourceFile): boo
   );
 }
 
+/** A top-level `declare global { … }` or `declare module "…" { … }` of a module. */
+function isAugmentation(statement: ts.Statement): statement is ts.ModuleDeclaration {
+  return (
+    ts.isModuleDeclaration(statement) &&
+    (ts.isStringLiteral(statement.name) ||
+      (statement.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
+  );
+}
+
+/** The names a module declares at its top level outside its augmentations, imports included. */
+function moduleScopeNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const statement of sourceFile.statements) {
+    if (isAugmentation(statement)) continue;
+    for (const name of declaredNames(statement)) names.add(name);
+  }
+  return names;
+}
+
+/**
+ * Whether an identifier in a declaration names something rather than declaring a member or a
+ * parameter. `parent` is given by the walk: fingerprints are computed before the program is bound,
+ * and only binding sets `node.parent`.
+ */
+function isReference(identifier: ts.Identifier, parent: ts.Node): boolean {
+  if (
+    (ts.isPropertySignature(parent) ||
+      ts.isMethodSignature(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isMethodDeclaration(parent) ||
+      ts.isGetAccessorDeclaration(parent) ||
+      ts.isSetAccessorDeclaration(parent) ||
+      ts.isParameter(parent) ||
+      ts.isEnumMember(parent) ||
+      ts.isPropertyAssignment(parent) ||
+      ts.isInterfaceDeclaration(parent) ||
+      ts.isTypeAliasDeclaration(parent) ||
+      ts.isClassDeclaration(parent) ||
+      ts.isEnumDeclaration(parent) ||
+      ts.isModuleDeclaration(parent) ||
+      ts.isFunctionDeclaration(parent) ||
+      ts.isVariableDeclaration(parent) ||
+      ts.isNamedTupleMember(parent)) &&
+    parent.name === identifier
+  ) {
+    return false;
+  }
+  if (ts.isQualifiedName(parent) && parent.right === identifier) return false;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === identifier) return false;
+  return true;
+}
+
+/**
+ * What a module's augmentations (`declare global`, `declare module "…"`) add to the global scope,
+ * as text to hash, when they name nothing of the module's own scope; undefined otherwise. A name
+ * in such a block resolves to a declaration in the blocks, in the module's scope (its imports and
+ * its own declarations), or in the global scope, which only files in the global hash declare. So
+ * when no name of the module's scope is used, the blocks' text and what each `declare module`
+ * resolves to decide what they add. A type parameter named like a declaration of the module, an
+ * `import("…")` type, or a `declare module` of an own file keeps the whole component hash.
+ */
+function augmentationText(
+  sourceFile: ts.SourceFile,
+  resolvedHash: (specifier: string) => string | undefined,
+): string | undefined {
+  const scope = moduleScopeNames(sourceFile);
+  const parts: string[] = [];
+  for (const statement of sourceFile.statements) {
+    if (!isAugmentation(statement)) continue;
+    if (ts.isStringLiteral(statement.name)) {
+      const target = resolvedHash(statement.name.text);
+      if (target === undefined) return undefined;
+      parts.push(`module ${statement.name.text}\u0001${target}`);
+    }
+    const usesScope = (node: ts.Node, parent: ts.Node): true | undefined => {
+      if (ts.isImportTypeNode(node)) return true;
+      if (ts.isIdentifier(node) && scope.has(node.text) && isReference(node, parent)) return true;
+      return ts.forEachChild(node, (child) => usesScope(child, node));
+    };
+    const contained = !ts.forEachChild(statement, (child) => usesScope(child, statement));
+    if (!contained) return undefined;
+    parts.push(sourceFile.text.slice(statement.getStart(sourceFile), statement.end));
+  }
+  return parts.join("\n");
+}
+
 /** The fingerprint of each source file of `program`, by file name; see above. */
 export function computeFingerprints(
   program: ts.Program,
@@ -684,15 +848,28 @@ export function computeFingerprints(
   );
   const walk = resolutionWalk(program);
   const edges = new Map<ts.SourceFile, ts.SourceFile[]>();
+  /** The own modules with augmentations, which may add to the global hash less than their component. */
+  const augmenting = new Set(
+    files.filter(
+      (file) =>
+        own.has(file.fileName) &&
+        ts.isExternalModule(file) &&
+        file.statements.some((statement) => isAugmentation(statement)),
+    ),
+  );
+  /** Where each import of those modules resolved, by specifier. */
+  const resolvedBy = new Map<ts.SourceFile, ReadonlyMap<string, ts.SourceFile | undefined>>();
   /** Each file's label with its full text's hash, and with its shape's. */
   const fullLabels = new Map<ts.SourceFile, string>();
   const shapeLabels = new Map<ts.SourceFile, string>();
   for (const file of files) {
     const imports: string[] = [];
     const targets: ts.SourceFile[] = [];
-    const add = (specifier: string, resolved: string | undefined): void => {
-      const target = resolved === undefined ? undefined : program.getSourceFile(resolved);
-      imports.push(`${specifier}\u0001${target?.fileName ?? resolved ?? "?"}`);
+    const resolved = new Map<string, ts.SourceFile | undefined>();
+    const add = (specifier: string, resolvedName: string | undefined): void => {
+      const target = resolvedName === undefined ? undefined : program.getSourceFile(resolvedName);
+      resolved.set(specifier, target);
+      imports.push(`${specifier}\u0001${target?.fileName ?? resolvedName ?? "?"}`);
       if (target !== undefined) targets.push(target);
     };
     walk?.(file, add);
@@ -703,6 +880,7 @@ export function computeFingerprints(
       );
     }
     edges.set(file, targets);
+    if (augmenting.has(file)) resolvedBy.set(file, resolved);
     const isOwn = own.has(file.fileName);
     const label = (text: string): string =>
       [
@@ -749,13 +927,26 @@ export function computeFingerprints(
     for (const member of component) componentHash.set(member, hash);
   }
 
+  /**
+   * What a file that affects the global scope adds to the global hash: an own module's
+   * self-contained augmentations alone (`augmentationText`), else its component hash.
+   */
+  const globalPart = (file: ts.SourceFile): string => {
+    const whole = componentHash.get(file) ?? "";
+    if (!augmenting.has(file)) return whole;
+    const byName = resolvedBy.get(file);
+    const text = augmentationText(file, (specifier) => {
+      const target = byName?.get(specifier);
+      if (target === undefined || own.has(target.fileName)) return undefined;
+      return componentHash.get(target);
+    });
+    return text === undefined ? whole : `augments ${file.fileName}\u0000${sha1(text)}`;
+  };
   const global = sha1(
     [
       ts.version,
       JSON.stringify(program.getCompilerOptions()),
-      ...files
-        .filter((file) => affectsGlobalScope(program, file))
-        .map((file) => componentHash.get(file) ?? ""),
+      ...files.filter((file) => affectsGlobalScope(program, file)).map((file) => globalPart(file)),
     ].join("\n"),
   );
   for (const file of files) {

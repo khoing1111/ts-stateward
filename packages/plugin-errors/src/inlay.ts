@@ -1,12 +1,11 @@
 import ts from "@stateward/core/typescript";
-import type { EditorContributions, EditorHint, Json } from "@stateward/core";
-import { FACT_RULES } from "./inference/deps.js";
+import type { EditorContributions, EditorHint } from "@stateward/core";
+import { factSummaries } from "./inference/deps.js";
 import { catchesOf } from "./inference/catches.js";
 import { className, rejectsShown, resultLines, thrownText } from "./inference/format.js";
 import { analyse, toThrown } from "./inference/solve.js";
 import type { Source, Thrown } from "./inference/solve.js";
 import type { ClassFact } from "./inference/summary.js";
-import { TREE_RULES, throwsOf } from "./react/boundaries.js";
 
 type InlayHints = NonNullable<EditorContributions["inlayHints"]>;
 
@@ -112,17 +111,6 @@ function isFunctionWithBody(node: ts.Node): node is ts.FunctionLikeDeclaration {
       ts.isFunctionExpression(node)) &&
     node.body !== undefined
   );
-}
-
-/** The summaries that hold the throws facts, from the rules that ran (as the hover reads them). */
-export function factSummaries(input: {
-  projectSummaries(ruleId: string): ReadonlyMap<string, Json> | undefined;
-}): ReadonlyMap<string, Json> | undefined {
-  let summaries: ReadonlyMap<string, Json> | undefined;
-  for (const ruleId of FACT_RULES) summaries ??= input.projectSummaries(ruleId);
-  let trees: ReadonlyMap<string, Json> | undefined;
-  for (const ruleId of TREE_RULES) trees ??= input.projectSummaries(ruleId);
-  return summaries ?? (trees === undefined ? undefined : throwsOf(trees));
 }
 
 /**

@@ -5,7 +5,7 @@ import { analyse, collected, evaluated, relation } from "./inference/solve.js";
 import { REASON } from "./inference/summarize.js";
 import { decidingFacts } from "./inference/needs.js";
 import type { Analysis, Collected, FunctionEntry } from "./inference/solve.js";
-import { summarizeOnce } from "./inference/project.js";
+import { THROWS_ANALYSIS } from "./inference/deps.js";
 import { codeList, fitted } from "./text.js";
 import { markThrowsReferences } from "./throws-reads.js";
 
@@ -251,12 +251,14 @@ export const throwsDocMismatch = defineRule({
     explain: EXPLAIN,
     proves: { tags: ["throws"] },
   },
+  reads: [THROWS_ANALYSIS],
+  // The file side only marks the references to `@throws` tags; the facts are the analysis's.
   summarize: (ctx) => {
     markThrowsReferences(ctx);
-    return summarizeOnce(ctx);
+    return undefined;
   },
-  check(summaries, ctx) {
-    const analysis = analyse(summaries);
+  check(_summaries, ctx) {
+    const analysis = analyse(ctx.analysisSummaries(THROWS_ANALYSIS));
     const reported = new Set<string>();
     for (const entry of analysis.functions.values()) check(entry, analysis, ctx, reported);
   },

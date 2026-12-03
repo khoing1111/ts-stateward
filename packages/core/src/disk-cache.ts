@@ -8,7 +8,6 @@ import {
   readFileSync,
   readSync,
   readdirSync,
-  statSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -17,10 +16,12 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { END_TEXT, emptyCache, parseSnapshot, pruneUnused, snapshotChunks } from "./cache.js";
-import type { ResultCache, SnapshotChunk } from "./cache.js";
+import { emptyCache, parseSnapshot, pruneUnused, snapshotChunks } from "./cache.js";
+import type { ResultCache } from "./cache.js";
 import { cacheEntries, dropLeastRecentlyUsed, limitBytes, markUsed } from "./disk-limits.js";
 import { implementationId } from "./implementation.js";
+import { openJournal, readJournal, removeJournal } from "./journal.js";
+import type { OpenJournal } from "./journal.js";
 
 let version: string | undefined;
 
@@ -116,6 +117,9 @@ export function resultsCacheLimit(env: { STATEWARD_CACHE_MAX_MB?: string | undef
 /** A results file of the folder: one per project (`check-<key>.json`). */
 const RESULTS_FILE = /^check-[0-9a-f]+\.json$/;
 
+/** A journal a check keeps beside its results file (journal.ts). */
+const JOURNAL_FILE = /^check-[0-9a-f]+\.journal$/;
+
 /** A temporary file a writer left (it died between writing and renaming). */
 const TEMPORARY_FILE = /^check-[0-9a-f]+\.json\..*\.tmp$/;
 
@@ -149,11 +153,38 @@ function renameWithRetry(
   }
 }
 
+/**
+ * What a save did. `over-limit`: the run's own results were written whole although they pass the
+ * folder's limit (`bytes` against `limit`); only older results, and other projects' files, are
+ * dropped for the limit, never what the run wrote or used.
+ */
+export type SaveOutcome =
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "saved" }
+  | { readonly kind: "over-limit"; readonly bytes: number; readonly limit: number }
+  | { readonly kind: "failed"; readonly error: Error };
+
 export type DiskCache = {
   readonly cache: ResultCache;
-  /** Writes the cache if it changed since it was read or last saved; a failure to write is returned, not thrown. */
-  save(): Error | undefined;
+  /**
+   * Writes the cache if it changed since it was read or last saved; a failure is returned, not
+   * thrown. Once written, the journal (`keepProgress`) is folded in and removed.
+   */
+  save(): SaveOutcome;
+  /**
+   * Appends each file's results to the journal beside the cache as the check finishes them
+   * (journal.ts), so a run that dies keeps them for the next. A failure to open is thrown; a
+   * failure to write later ends the journal and is given to `onError`.
+   */
+  keepProgress(onError: (error: Error) => void): void;
+  /** The journal's path (`journalPath`). */
+  readonly journal: string;
 };
+
+/** The journal of the results file `file`. */
+export function journalPath(file: string): string {
+  return file.replace(/\.json$/, ".journal");
+}
 
 /**
  * Opens the cache of `project` (an absolute folder) in `dir`. A cache written by other code (another
@@ -179,41 +210,58 @@ export function openDiskCache(
   const key = createHash("sha1").update(`${project}\n${implementation}`).digest("hex").slice(0, 16);
   const file = path.join(dir, `check-${key}.json`);
   const version = statewardVersion();
-  const cache = readCache(file, { version, implementation, project }, limit);
+  const cache = readCache(file, { version, implementation, project });
+  const owner = { version, implementation, project };
+  const journal = journalPath(file);
+  // What a run that did not finish left: newer than the file, so it wins.
+  const left = readJournal(journal, owner);
+  for (const [name, entry] of left?.entries ?? []) cache.files.set(name, entry);
+  if (left !== undefined && left.entries.size > 0) cache.changed = true;
+  /** Whether this cache owns the journal: it read one, or keeps one. */
+  let journaled = left !== undefined;
+  let open: OpenJournal | undefined;
   // Used now: when the folder is over its limit, the files used longest ago go first.
   if (cache.files.size > 0) markUsed(file);
+  const head = JSON.stringify({ stateward: version, implementation, project });
+  const write = (to: string): number =>
+    writeWhole(to, `${head.slice(0, -1)},"snapshot":`, snapshotChunks(cache), "}");
+  /** The journal's results are in the file now (or were never more than it holds): it goes. */
+  const settle = (): void => {
+    open?.close();
+    open = undefined;
+    if (journaled) removeJournal(journal);
+    journaled = false;
+  };
   return {
     cache,
+    journal,
+    keepProgress(onError) {
+      mkdirSync(dir, { recursive: true });
+      open?.close();
+      open = openJournal(journal, owner, cache, onError);
+      journaled = true;
+    },
     save() {
-      if (!cache.changed) return undefined;
+      if (!cache.changed) {
+        settle();
+        return { kind: "unchanged" };
+      }
       const temporary = `${file}.${String(process.pid)}.${randomBytes(4).toString("hex")}.tmp`;
       try {
         mkdirSync(dir, { recursive: true });
         pruneUnused(cache);
-        const head = JSON.stringify({ stateward: version, implementation, project });
-        const written = writeCapped(
-          temporary,
-          `${head.slice(0, -1)},"snapshot":`,
-          snapshotChunks(cache),
-          "}",
-          limit,
-        );
-        if (!written) {
-          // Over the limit before any file's results: the old file would be stale, and a cold
-          // run costs time, never findings.
-          rmSync(temporary, { force: true });
-          rmSync(file, { force: true });
-          cache.changed = false;
-          return undefined;
-        }
+        let bytes = write(temporary);
+        // Over the limit: the results of rules no longer run go before any of this run's.
+        if (bytes > limit && pruneUnused(cache, 1)) bytes = write(temporary);
         renameWithRetry(io.rename ?? renameSync, temporary, file, io.wait ?? sleep);
         // Saved: a later save (after fixes were tried) writes only what changes after this one.
         cache.changed = false;
+        settle();
         pruneResults(dir, file, version, limit);
-        return undefined;
+        return bytes > limit ? { kind: "over-limit", bytes, limit } : { kind: "saved" };
       } catch (error) {
         rmSync(temporary, { force: true });
-        return error instanceof Error ? error : new Error(String(error));
+        return { kind: "failed", error: error instanceof Error ? error : new Error(String(error)) };
       }
     },
   };
@@ -221,50 +269,15 @@ export function openDiskCache(
 
 /**
  * Writes `head`, the chunks and `tail` to `file`, one chunk at a time, so no string holds the
- * whole text. A file's results that would take the file past `limit` bytes are left out, with
- * every file's after them: they are checked again on the next run. False, with nothing useful
- * written, when the parts other than the files' results alone pass the limit.
+ * whole text, and returns its size in bytes. Every file's results are written: the folder's limit
+ * never drops what a run checked, which would check it again on every run.
  */
-function writeCapped(
-  file: string,
-  head: string,
-  chunks: Iterable<SnapshotChunk>,
-  tail: string,
-  limit: number,
-): boolean {
+function writeWhole(file: string, head: string, chunks: Iterable<string>, tail: string): number {
   const fd = openSync(file, "w");
   try {
-    let bytes = 0;
-    const write = (text: string): void => {
-      bytes += writeSync(fd, text);
-    };
-    // Room is kept for the closing text, so the file stays whole and within the limit.
-    const tailBytes = Buffer.byteLength(tail) + Buffer.byteLength(END_TEXT);
-    if (Buffer.byteLength(head) + tailBytes > limit) return false;
-    write(head);
-    let entries = 0;
-    let full = false;
-    for (const chunk of chunks) {
-      if (chunk.kind === "end") {
-        write(chunk.text);
-        continue;
-      }
-      if (chunk.kind === "part") {
-        if (bytes + Buffer.byteLength(chunk.text) + tailBytes > limit) return false;
-        write(chunk.text);
-        continue;
-      }
-      if (full) continue;
-      const text = entries === 0 ? chunk.text : `,${chunk.text}`;
-      if (bytes + Buffer.byteLength(text) + tailBytes > limit) {
-        full = true;
-        continue;
-      }
-      write(text);
-      entries++;
-    }
-    write(tail);
-    return true;
+    let bytes = writeSync(fd, head);
+    for (const chunk of chunks) bytes += writeSync(fd, chunk);
+    return bytes + writeSync(fd, tail);
   } finally {
     closeSync(fd);
   }
@@ -272,14 +285,14 @@ function writeCapped(
 
 type Written = { version: string; implementation: string; project: string };
 
-function readCache(file: string, expected: Written, limit: number): ResultCache {
+function readCache(file: string, expected: Written): ResultCache {
+  // Another version's file is not parsed: it may be large, and it is never used.
+  if (writtenBy(file) !== expected.version) return emptyCache();
   let parsed: unknown;
   try {
-    // A file past the limit (an older stateward wrote it) is not read: it may not fit in a string.
-    if (statSync(file).size > limit) return emptyCache();
     parsed = JSON.parse(readFileSync(file, "utf8"));
   } catch {
-    // Missing, unreadable or not JSON: a cold run.
+    // Missing, unreadable, not JSON, or more than one string can hold: a cold run.
     return emptyCache();
   }
   if (typeof parsed !== "object" || parsed === null) return emptyCache();
@@ -341,9 +354,10 @@ export type ResultsCacheStats = {
 };
 
 function resultsFiles(dir: string): { file: string; bytes: number }[] {
-  return cacheEntries(dir, (name) => RESULTS_FILE.test(name) || TEMPORARY_FILE.test(name)).filter(
-    (entry) => path.dirname(entry.file) === dir,
-  );
+  return cacheEntries(
+    dir,
+    (name) => RESULTS_FILE.test(name) || TEMPORARY_FILE.test(name) || JOURNAL_FILE.test(name),
+  ).filter((entry) => path.dirname(entry.file) === dir);
 }
 
 export function resultsCacheStats(dir: string, limit: number): ResultsCacheStats {

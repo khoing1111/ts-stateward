@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
 import module from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -7,52 +8,84 @@ import { fileURLToPath } from "node:url";
 import v8 from "node:v8";
 
 import {
+  JOURNAL_NOTE_ENV,
   commandOf,
   followsConfig,
-  isOutOfMemory,
   maxMemoryArg,
-  outOfMemoryMessage,
   planHeap,
   runWithHeap,
   usableMaxMemory,
+  usableMemory,
+  watchedRun,
 } from "./heap.js";
+import type { LimitChoice, Saved } from "./heap.js";
 
 const args = process.argv.slice(2);
 const script = fileURLToPath(import.meta.url);
 
-/** The script as the developer can type it: relative to their folder when it is inside it. */
-function scriptShown(): string {
-  const relative = path.relative(process.cwd(), script);
-  return relative.startsWith("..") || path.isAbsolute(relative)
-    ? script
-    : relative.split(path.sep).join("/");
+/** How far the run whose journal path `note` holds got; undefined when it saved nothing. */
+async function savedBy(note: string): Promise<Saved | undefined> {
+  let journal: string;
+  try {
+    journal = readFileSync(note, "utf8");
+  } catch {
+    // The run never opened a journal (`--no-cache`, or it died before the check).
+    return undefined;
+  }
+  const { journalProgress } = await import("@stateward/core/internal");
+  const progress = journalProgress(journal);
+  const file = progress?.inProgress;
+  if (progress === undefined || file === undefined) return progress;
+  // Said as the developer can find it: relative to their folder when it is inside it.
+  const relative = path.relative(process.cwd(), file);
+  const shown =
+    relative.startsWith("..") || path.isAbsolute(relative)
+      ? file
+      : relative.split(path.sep).join("/");
+  return { ...progress, inProgress: shown };
 }
 
 /**
- * Runs the command in another process with a `limitMb` heap (`heap.ts`) and returns its exit
- * code; undefined when that process could not be started (the command then runs here).
+ * Runs the command in another process with a `limitMb` heap, watched (`watchedRun`), and returns
+ * its exit code; undefined when that process could not be started (the command then runs here).
  */
-async function runElsewhere(limitMb: number): Promise<number | undefined> {
-  const { end, held, errorTail } = await runWithHeap({
-    script,
-    args,
-    execArgv: process.execArgv,
-    env: process.env,
-    limitMb,
-    stderr: (text) => process.stderr.write(text),
-  });
-  if (end.kind === "not-started") return undefined;
-  if (isOutOfMemory(end, errorTail)) {
-    process.stderr.write(outOfMemoryMessage(limitMb, scriptShown(), commandOf(args)));
-    return 2;
+async function runElsewhere(limitMb: number, chosenBy: LimitChoice): Promise<number | undefined> {
+  const note = path.join(
+    os.tmpdir(),
+    `stateward-${String(process.pid)}-${randomBytes(4).toString("hex")}.journal-note`,
+  );
+  try {
+    const watched = await watchedRun({
+      limitMb,
+      chosenBy,
+      totalMemory: usableMemory(os.totalmem(), process.constrainedMemory()),
+      command: commandOf(args),
+      start: (limit) =>
+        runWithHeap({
+          script,
+          args,
+          execArgv: process.execArgv,
+          env: { ...process.env, [JOURNAL_NOTE_ENV]: note },
+          limitMb: limit,
+          chosenBy,
+          stderr: (text) => process.stderr.write(text),
+        }),
+      saved: () => savedBy(note),
+      stderr: (text) => process.stderr.write(text),
+    });
+    if (watched.kind === "not-started") return undefined;
+    if (watched.kind === "did-not-finish") return 2;
+    const { end, held } = watched;
+    process.stderr.write(held);
+    if (end.signal !== null) {
+      // Ended by a signal (Ctrl-C): end the same way, so the shell sees what happened.
+      process.kill(process.pid, end.signal);
+      return 128 + os.constants.signals[end.signal];
+    }
+    return end.code ?? 1;
+  } finally {
+    rmSync(note, { force: true });
   }
-  process.stderr.write(held);
-  if (end.signal !== null) {
-    // Ended by a signal (Ctrl-C): end the same way, so the shell sees what happened.
-    process.kill(process.pid, end.signal);
-    return 128 + os.constants.signals[end.signal];
-  }
-  return end.code ?? 1;
 }
 
 const requested = maxMemoryArg(args, usableMaxMemory);
@@ -60,10 +93,11 @@ const plan = planHeap({
   env: process.env,
   execArgv: process.execArgv,
   heapLimit: v8.getHeapStatistics().heap_size_limit,
-  totalMemory: os.totalmem(),
+  totalMemory: usableMemory(os.totalmem(), process.constrainedMemory()),
   requested,
 });
-const exitCode = plan.kind === "respawn" ? await runElsewhere(plan.limitMb) : undefined;
+const exitCode =
+  plan.kind === "respawn" ? await runElsewhere(plan.limitMb, plan.chosenBy) : undefined;
 if (exitCode === undefined) await runHere();
 else process.exitCode = exitCode;
 
@@ -111,7 +145,7 @@ async function runHere(): Promise<void> {
       if (!followsConfig({ ...state, maxMemory: limitMb, flagGiven: requested !== undefined })) {
         return undefined;
       }
-      const code = await runElsewhere(limitMb);
+      const code = await runElsewhere(limitMb, "user");
       return code === undefined ? undefined : code === 0 || code === 1 ? code : 2;
     },
   });

@@ -708,11 +708,11 @@ export function startServer(
     engine.saveTimer = undefined;
     const { disk } = engine;
     if (disk?.cache.changed !== true) return;
-    const failed = disk.save();
+    const saved = disk.save();
     engine.savedAt = performance.now();
     // The findings are right; only the next start is slower. A log line, not a popup.
-    if (failed !== undefined) {
-      connection.console.log(`stateward: could not save the cache: ${failed.message}`);
+    if (saved.kind === "failed") {
+      connection.console.log(`stateward: could not save the cache: ${saved.error.message}`);
     }
   };
 

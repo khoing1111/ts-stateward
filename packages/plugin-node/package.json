@@ -1,6 +1,6 @@
 {
   "name": "@stateward/plugin-node",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "stateward rules for Node and TypeScript backends (experimental): calls that are not given the `AbortSignal` in scope, and external data used as a type without validation.",
   "license": "MIT",
   "repository": {

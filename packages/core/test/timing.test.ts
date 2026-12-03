@@ -1,3 +1,5 @@
+import { getHeapStatistics, setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { createChecker, createTimingRecorder, emptyCache, parseConfig } from "../src/internal.js";
@@ -55,6 +57,17 @@ function check(timing?: TimingRecorder, cache?: ResultCache) {
   }).check();
 }
 
+/** A full garbage collection (the way the recorder gets one). */
+function collector(): () => void {
+  setFlagsFromString("--expose-gc");
+  const found: unknown = runInNewContext("gc");
+  setFlagsFromString("--no-expose-gc");
+  if (typeof found !== "function") throw new Error("no gc");
+  return () => {
+    Reflect.apply(found, undefined, []);
+  };
+}
+
 const ruleOf = (run: RunTiming, id: string) => run.rules.find((rule) => rule.ruleId === id);
 
 describe("the timing of a check (check --timing)", () => {
@@ -76,8 +89,7 @@ describe("the timing of a check (check --timing)", () => {
     for (const rule of run.rules) {
       expect(rule.ms).toBe(rule.fileMs + rule.projectMs);
       expect(rule.typeMs).toBeLessThanOrEqual(rule.ms);
-      expect(rule.firstTypeMs).toBeLessThanOrEqual(rule.typeMs);
-      expect(rule.allocatedBytes).toBeGreaterThanOrEqual(0);
+      expect(Object.keys(rule)).not.toContain("allocatedBytes");
     }
     expect(run.rules.map((rule) => rule.ms)).toEqual(
       [...run.rules.map((rule) => rule.ms)].sort((a, b) => b - a),
@@ -85,24 +97,37 @@ describe("the timing of a check (check --timing)", () => {
     expect(run.programMs).toBeGreaterThan(0);
     expect(run.totalMs).toBeGreaterThanOrEqual(run.programMs);
     expect(run.secondPassMs).toBeUndefined();
+    // The heap still in use once every file was checked, after a full collection.
+    expect(run.liveHeapBytes).toBeGreaterThan(0);
   });
 
-  it("counts the first answer to a type question as shared, and the same question again as the asker's", () => {
-    const plugins: Plugin[] = [
-      { name: "p", description: "p", rules: { literals, again: { ...literals } } },
-    ];
+  it("keeps one record per rule, whatever the number of questions", () => {
+    /** Asks 100,000 different questions on each file. */
+    const many: Rule = {
+      kind: "file",
+      meta,
+      check(ctx) {
+        for (let i = 0; i < 100_000; i += 1) ctx.types.isOwnFile(`${ctx.file} ${String(i)}`);
+      },
+    };
+    const plugins: Plugin[] = [{ name: "p", description: "p", rules: { many } }];
     const parsed = parseConfig({ preset: "recommended", plugins }, dir);
     if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+    const config = parsed.value;
+    const collect = collector();
+    /** The heap still in use after a check, with `timing` (kept alive) or none. */
+    const liveAfter = (timing: TimingRecorder | undefined): number => {
+      createChecker({ config, cwd: dir, cache: false, ...(timing ? { timing } : {}) }).check();
+      collect();
+      return getHeapStatistics().used_heap_size;
+    };
+    liveAfter(undefined);
+    const without = liveAfter(undefined);
     const timing = createTimingRecorder();
-    createChecker({ config: parsed.value, cwd: dir, cache: false, timing }).check();
-    const run = timing.result();
-    // Both rules ask the same questions on every file: whichever runs first answers them first.
-    const shared = [ruleOf(run, "p/literals"), ruleOf(run, "p/again")].map(
-      (rule) => rule?.firstTypeMs ?? -1,
-    );
-    expect(shared.filter((ms) => ms > 0)).toHaveLength(1);
-    expect(shared.filter((ms) => ms === 0)).toHaveLength(1);
-    expect(run.firstTypeMs).toBe(Math.max(...shared));
+    const withRecorder = liveAfter(timing);
+    expect(timing.result().rules).toHaveLength(1);
+    // Per question it kept nothing: far less than the questions would take.
+    expect(withRecorder - without).toBeLessThan(4 * 1024 * 1024);
   });
 
   it("counts results taken from the cache instead of timing them", () => {

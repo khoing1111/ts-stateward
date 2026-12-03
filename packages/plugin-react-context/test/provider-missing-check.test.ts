@@ -28,6 +28,7 @@ function run(summaries: Map<string, Summary>, entries: readonly EntryPoint[] = [
   const ctx: ProjectContext = {
     options: {},
     analyses: {},
+    analysisSummaries: () => new Map(),
     read: () => undefined,
     unstated: () => undefined,
     report: (problem) => {

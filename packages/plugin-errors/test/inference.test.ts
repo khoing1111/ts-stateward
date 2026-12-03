@@ -2,11 +2,18 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createChecker, parseConfig } from "@stateward/core";
-import type { Checker, FactTarget, Json, Plugin, RuleSetting } from "@stateward/core";
+import type {
+  Checker,
+  FactTarget,
+  Json,
+  Plugin,
+  ProjectContext,
+  RuleSetting,
+} from "@stateward/core";
 import { errors } from "../src/index.js";
 import { catchMissesError } from "../src/catch-misses-error.js";
+import { throws } from "../src/inference/analysis.js";
 import { analyse } from "../src/inference/solve.js";
-import { throwsOf } from "../src/react/boundaries.js";
 import { quietCalls } from "../src/inference/packages.js";
 import ts from "@stateward/core/typescript";
 import { fixture } from "./helpers.js";
@@ -220,14 +227,16 @@ describe("errors: what a function throws, on hover", () => {
 describe("errors: early cut-off", () => {
   it("computes the edited file's functions, and their callers only when a result changes", () => {
     const computed: number[] = [];
+    // Named as the pack, with its analysis: a rule reads the summaries of its own plugin's analysis.
     const probe: Plugin = {
-      name: "probe",
+      name: "errors",
       description: "counts what each solve computes",
+      analyses: { throws },
       rules: {
         facts: {
           ...catchMissesError,
-          check(summaries: ReadonlyMap<string, Json>) {
-            computed.push(analyse(throwsOf(summaries)).computed);
+          check(_summaries: ReadonlyMap<string, Json>, ctx: ProjectContext) {
+            computed.push(analyse(ctx.analysisSummaries("errors/throws")).computed);
           },
         },
       },

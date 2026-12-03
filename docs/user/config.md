@@ -270,8 +270,10 @@ A file stateward could not read at all (`stateward/syntax`, `stateward/imports`)
 
 ### maxMemory
 
-The memory in MB the command may use, for a large project that runs out. `--max-memory` wins over
-it; the VS Code extension does not read it. See [Big projects](ci.md#big-projects).
+The memory in MB the command may use, for a large project that runs out. The check plans for it:
+when one TypeScript type checker for every file would not fit, it checks the files in groups, each
+with a new checker, with the same findings. `--max-memory` wins over it; the VS Code extension does
+not read it. See [Big projects](ci.md#big-projects).
 
 ```ts
 maxMemory: 6144,

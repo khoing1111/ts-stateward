@@ -3,7 +3,7 @@ import type { EditorAction, EditorContributions } from "@stateward/core";
 import { catchesOf } from "./inference/catches.js";
 import { catchName } from "./inference/format.js";
 import { analyse } from "./inference/solve.js";
-import { factSummaries } from "./inlay.js";
+import { factSummaries } from "./inference/deps.js";
 
 type CodeActions = NonNullable<EditorContributions["codeActions"]>;
 

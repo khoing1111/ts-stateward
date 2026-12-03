@@ -32,7 +32,8 @@ stateward.config.ts ──▶ loadConfig ──▶ Config { tsconfig, include, e
   may publish analyses (`analyses: { <name>: { summarize, solve } }`) that project rules of any
   pack read by id (`reads: ["errors/throws"]`, `ctx.analyses`): the engine runs each once per
   check when a rule that is on reads it, and reports the rule not checked when the publisher is
-  not loaded.
+  not loaded. The publisher's own rules may read the analysis's summaries
+  (`ctx.analysisSummaries`): the errors pack keeps one throws summary per file this way.
 - **Projects.** The configured tsconfig is followed through its `references` (a Vite or other
   solution-style tsconfig lists no files itself). Each project with files is its own program with
   its own options; a file in two projects is checked once. No files at all is an error, never a
@@ -63,7 +64,12 @@ stateward.config.ts ──▶ loadConfig ──▶ Config { tsconfig, include, e
   keeps JSDoc (`calleeTags` reads its tags) and pragma comments; no offset (a top-level
   `X.y = …` is named by its order among the same-named ones, which the tokens show). Any other
   file's shape is its full text. A function
-  without a declared return type keeps its body: its type is inferred from it.
+  without a declared return type keeps its body: its type is inferred from it; unless every
+  value it returns is JSX, `null`, `undefined` or a boolean literal and its end cannot be reached
+  (a React component, mostly): it then keeps those values instead. An own module's augmentations
+  add only their own text to the global part when they name nothing of the module's scope (its
+  imports and declarations); otherwise, and for a script, the global part takes the file's whole
+  component hash.
 - **Syntax reads.** A rule handed another file's node (`TypeQueries.declarationOf`) can read past
   its shape. Each run on a file gets its own queries object (`ProjectUnit.typesFor`), which notes
   every declaration of another file `declarationOf` hands out, by read id: its qualified id
@@ -95,8 +101,8 @@ stateward.config.ts ──▶ loadConfig ──▶ Config { tsconfig, include, e
   costs a rerun only when that file's text changes): React and global-object checks across the
   packs, error class ids, enum members. Type level, inside the backend (covered by shapes):
   `calleeTags` (JSDoc), `uniqueSymbolKeyFiles`, `typeAliasOf`, `importSpecifierFor`,
-  `callMayChange`, `parameterIsReadonly`, `symbolAt` ids. Library facts read package sources
-  outside the program, keyed by the package's manifest as before. Past the read node (audit for
+  `callMayChange`, `parameterIsReadonly`, `symbolAt` ids. Library facts come from the config's `facts` and
+  the packs' cited facts, never from package sources. Past the read node (audit for
   declaration reads, 2026-11): parents up to the statement (a `const`'s declaration list, a
   method's class: `render-guards`, `ownership`, `isPlatform`), sibling overloads
   (`implementationOf`, `signaturesOf` in `errors`, same name, so related), a module's statements
@@ -113,7 +119,8 @@ stateward.config.ts ──▶ loadConfig ──▶ Config { tsconfig, include, e
   with what its rules read of other files (read ids and hashes). Per project rule: the hash of its summaries and the findings its check gave (early cut-off: the
   check reruns only when a summary changed). Per analysis: the hash of its summaries and the
   fingerprint of what it solved; a rule that reads it has that fingerprint in its inputs, so it
-  reruns only when the analysis changed. Results with a failure are not kept.
+  reruns only when the analysis changed (a rule of the publisher, which may read the summaries,
+  also has their hash). Results with a failure are not kept.
 - **Where it lives.** A checker keeps one in memory for its life (the language server's full pass
   reruns rules only on files whose fingerprint or reads changed). On disk it is one JSON file per project
   and implementation id in `node_modules/.cache/stateward/` (or `STATEWARD_CACHE_DIR`; capped by

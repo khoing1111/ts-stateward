@@ -3,6 +3,11 @@
 The changes an app needs when it moves to a newer stateward. For a new install, see
 [quick-start.md](quick-start.md).
 
+## From 1.3.0 to 1.3.1
+
+Nothing to change in your config or code. The results cache has a new format, so the first run
+after upgrading is cold: it checks every file again, and the runs after it reuse the results.
+
 ## From 1.2 to 1.3
 
 Update `stateward` and every pack together (`npm install --save-dev stateward@1.3.0` and the same

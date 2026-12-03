@@ -2,6 +2,7 @@ import ts from "@stateward/core/typescript";
 import type { FileContext, TypeQueries } from "@stateward/core";
 import { capitalized } from "./text.js";
 import { declareOwnedFix, type DeclareFix } from "./declare-owned.js";
+import { identifierIndex, type IdentifierIndex } from "./identifiers.js";
 import { markOwnedReferences, type Handed } from "./owned-reads.js";
 import {
   OWNED,
@@ -335,6 +336,8 @@ type Found = {
   params: ParamSummary[];
   /** The declare fix of each declaration this file changes, made once. */
   declares: Map<string, DeclareFix | null>;
+  /** The file's identifiers by name: where each parameter is referenced. */
+  index: IdentifierIndex;
 };
 
 function visit(node: ts.Node, imports: Imports, found: Found, ctx: FileContext): void {
@@ -344,7 +347,9 @@ function visit(node: ts.Node, imports: Imports, found: Found, ctx: FileContext):
     if (reference !== undefined) collect(node, reference, found, ctx);
     return;
   }
-  if (ts.isFunctionLike(node) && "body" in node) summarizeParams(node, found.params, ctx);
+  if (ts.isFunctionLike(node) && "body" in node) {
+    summarizeParams(node, found.params, found.index, ctx);
+  }
   ts.forEachChild(node, (child) => {
     visit(child, imports, found, ctx);
   });
@@ -365,26 +370,6 @@ function functionName(fn: ts.SignatureDeclaration): ts.Identifier | undefined {
     return parent.name;
   }
   return undefined;
-}
-
-/** The identifiers in `body` that mean the parameter `paramId` (not a property of that name). */
-function referencesTo(
-  body: ts.Node,
-  name: string,
-  paramId: string,
-  types: TypeQueries,
-): ts.Identifier[] {
-  const found: ts.Identifier[] = [];
-  const walk = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && node.text === name) {
-      const parent = node.parent;
-      const member = ts.isPropertyAccessExpression(parent) && parent.name === node;
-      if (!member && types.symbolAt(node)?.id === paramId) found.push(node);
-    }
-    ts.forEachChild(node, walk);
-  };
-  walk(body);
-  return found;
 }
 
 /**
@@ -482,7 +467,7 @@ function readsArguments(body: ts.Node): boolean {
 }
 
 /** The references to the loop variable of a `for…of` over `reference`, in the loop's body. */
-function loopElements(reference: ts.Identifier, types: TypeQueries): ts.Identifier[] {
+function loopElements(reference: ts.Identifier, index: IdentifierIndex): ts.Identifier[] {
   let at: ts.Node = reference;
   while (isWrapper(at.parent)) at = at.parent;
   const loop = at.parent;
@@ -491,8 +476,8 @@ function loopElements(reference: ts.Identifier, types: TypeQueries): ts.Identifi
   if (!ts.isVariableDeclarationList(list)) return [];
   const [declaration] = list.declarations;
   if (declaration === undefined || !ts.isIdentifier(declaration.name)) return [];
-  const id = types.symbolAt(declaration.name)?.id;
-  return id === undefined ? [] : referencesTo(loop.statement, declaration.name.text, id, types);
+  const id = index.symbolId(declaration.name);
+  return id === undefined ? [] : index.referencesIn(loop.statement, declaration.name.text, id);
 }
 
 /** Whether a call's callee is a parameter of a function: a callback this rule cannot see into. */
@@ -508,13 +493,14 @@ function callsParameter(callee: ts.Expression, types: TypeQueries): boolean {
 function summarizeParams(
   fn: ts.SignatureDeclaration,
   params: ParamSummary[],
+  identifiers: IdentifierIndex,
   ctx: FileContext,
 ): void {
   const name = functionName(fn);
   const body = "body" in fn ? fn.body : undefined;
   if (name === undefined || body === undefined) return;
   const { types, sourceFile } = ctx;
-  const fnId = types.symbolAt(name)?.id;
+  const fnId = identifiers.symbolId(name);
   if (fnId === undefined) return;
   // `arguments[0].theme = …` reaches every parameter by its position, which is not followed.
   const usesArguments = readsArguments(body);
@@ -526,15 +512,16 @@ function summarizeParams(
     let escapes = usesArguments;
     const forwards: ParamSummary["forwards"] = [];
     const references = names.flatMap((bound) => {
-      const id = types.symbolAt(bound)?.id;
+      const id = identifiers.symbolId(bound);
       if (id === undefined) return [];
-      return referencesTo(body, bound.text, id, types)
+      return identifiers
+        .referencesIn(body, bound.text, id)
         .filter((reference) => bound === parameter.name || !isWriteTarget(reference))
         .map((reference) => ({ reference, name: bound.text }));
     });
     // `for (const x of xs)`: each element is the loop's variable, read as the parameter is.
     const elements = references.flatMap(({ reference, name: shown }) =>
-      loopElements(reference, types).map((element) => ({ reference: element, name: shown })),
+      loopElements(reference, identifiers).map((element) => ({ reference: element, name: shown })),
     );
     for (const { reference, name: shown } of [...references, ...elements]) {
       if (keepsOutOfReach(reference, types)) escapes = true;
@@ -629,11 +616,12 @@ function byPlace(a: { start: number; end: number }, b: { start: number; end: num
 export function summarizeFile(ctx: FileContext): FileSummary | undefined {
   if (isTestFile(ctx.file)) return undefined;
   const imports = importsOf(ctx.sourceFile);
-  const found: Found = { writes: [], passes: [], params: [], declares: new Map() };
+  const index = identifierIndex(ctx.sourceFile, ctx.types);
+  const found: Found = { writes: [], passes: [], params: [], declares: new Map(), index };
   visit(ctx.sourceFile, imports, found, ctx);
   const { owned, ownerFns, declared, ownerWrites } = scanOwned(ctx);
   const handed: Handed[] = [];
-  markOwnedReferences(ctx, handed);
+  markOwnedReferences(ctx, handed, index);
   found.writes.sort(byPlace);
   found.passes.sort(byPlace);
   found.params.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.index - b.index));

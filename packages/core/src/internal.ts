@@ -68,7 +68,7 @@ export {
   explain,
   limitFindings,
 } from "./engine.js";
-export type { CheckProgress } from "./engine.js";
+export type { CheckerSlicing, CheckProgress } from "./engine.js";
 export { SLICE_MS } from "./checker.js";
 export { counted, describeStatus, guaranteeAt, proveGuarantees } from "./guarantees.js";
 export { STATED_RULE_ID } from "./stated.js";
@@ -101,7 +101,8 @@ export {
   resultsCacheLimit,
   resultsCacheStats,
 } from "./disk-cache.js";
-export type { DiskCache, ResultsCacheStats } from "./disk-cache.js";
+export type { DiskCache, ResultsCacheStats, SaveOutcome } from "./disk-cache.js";
+export { journalProgress } from "./journal.js";
 export type { CacheEntry } from "./disk-limits.js";
 export type { RuleCost, RunTiming, TimingRecorder } from "./timing.js";
 export { hintLines, hintWithoutExamples, laidOutHint } from "./hint-lines.js";
@@ -116,3 +117,6 @@ export {
   renamesOf,
 } from "./renamed.js";
 export type { Renames } from "./renamed.js";
+export { MemoryBudgetError, describePlan, planMemory } from "./memory-plan.js";
+export type { MemoryPlan, ProjectPlan } from "./memory-plan.js";
+export type { MemoryBudget } from "./checker.js";

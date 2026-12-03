@@ -2,6 +2,7 @@ node_modules
 dist
 package-lock.json
 packages/*/test/fixtures
+packages/*/test/__snapshots__
 examples/basic/node_modules
 docs
 design
