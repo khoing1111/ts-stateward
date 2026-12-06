@@ -134,7 +134,7 @@ The pack is experimental: its findings have not yet been measured on enough real
 
 ## What it does not catch
 
-- what a DTO's validators accept beyond the type of each field (\`@IsString()\` on a union of literals, a field with no validator, nested objects without \`@Type\`): \`nestjs/validator-type-mismatch\` reports it;
+- what a DTO's validators accept beyond the type of each field (\`@IsString()\` on a union of literals, a field with no validator, nested objects without \`@Type\`): not checked;
 - \`@Headers("x")\` typed \`number\`: Nest passes a string, and no pipe applies to headers;
 - a DTO under a \`ValidationPipe\` without \`transform\`: the handler gets the plain object, not an instance;
 - guards, interceptors other than file interceptors, and responses;

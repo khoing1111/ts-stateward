@@ -30,6 +30,8 @@ const config: Config = {
   ignores: { requireReason: true, reportUnused: "warning" },
   unknowns: "info",
   maxMemory: undefined,
+  slices: undefined,
+  restarts: undefined,
   preset: "recommended",
   addons: [],
   conventions: false,

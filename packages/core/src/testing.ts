@@ -123,10 +123,34 @@ function wordsProblems(label: string, line: string): string[] {
     : [];
 }
 
-/** A code example: up to four lines, each indented 4 spaces and at most 100 characters. */
+/** A union type, one case per line: up to this many cases. */
+const MAX_UNION_CASES = 6;
+
+/**
+ * Whether an example is a union type written one case per line (`type S =`, then `| { … }`
+ * lines and up to two comments): a union cut at four lines hides a case, so it may have up to
+ * 6 cases.
+ */
+function isUnionExample(example: readonly string[]): boolean {
+  const [first, ...rest] = example.map((line) => line.trim());
+  const cases = rest.filter((line) => line.startsWith("| ")).length;
+  const comments = rest.filter((line) => line.startsWith("// ")).length;
+  return (
+    first !== undefined &&
+    /^type \w+ =$/.test(first) &&
+    cases + comments === rest.length &&
+    cases <= MAX_UNION_CASES &&
+    comments <= 2
+  );
+}
+
+/**
+ * A code example: up to four lines (a union type up to 6 cases), each indented 4 spaces and at
+ * most 100 characters.
+ */
 function exampleProblems(example: readonly string[]): string[] {
   const problems: string[] = [];
-  if (example.length > MAX_EXAMPLE_LINES) {
+  if (example.length > MAX_EXAMPLE_LINES && !isUnionExample(example)) {
     problems.push(
       `fix hint example has ${String(example.length)} lines; at most ${String(MAX_EXAMPLE_LINES)}`,
     );

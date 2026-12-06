@@ -14,27 +14,6 @@ export const RULES = {
       group: "input",
     },
   },
-  "validator-type-mismatch": {
-    kind: "project",
-    meta: {
-      description:
-        'A DTO property whose class-validator decorators accept values its type does not allow: `@IsString()` on `"draft" | "paid"`, a property with no validator, a nested object without `@Type`.',
-      summary: "a DTO property whose validators accept more than its type",
-      defaultSeverity: "error",
-      tier: "addon",
-      addon: "validator-type-mismatch",
-      offByDefault: { since: "1.3", right: 10, checked: 15 },
-      group: "input",
-      options: {
-        closedSets: {
-          kind: "boolean",
-          default: false,
-          description:
-            "Also report a property whose validators accept a fixed set of values (`@IsIn([...])`, `@IsEnum(E)`) but whose type is wider (`string`, `number`).",
-        },
-      },
-    },
-  },
   "optional-allows-null": {
     kind: "project",
     meta: {

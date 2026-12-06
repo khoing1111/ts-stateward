@@ -80,8 +80,6 @@ rules: { "records/ambiguous-table": ["error", { ignore: ["*_MESSAGES"] }] } // k
 rules: { "records/ambiguous-table": ["error", { severities: { map: "warning" } }] } // a Map of literal pairs asks as a warning
 ```
 
-This rule was called `records/table-type-too-loose` before 1.2; the old id still works, with a warning.
-
 Options, set as `rules: { "records/ambiguous-table": ["error", { … }] }`:
 
 | Option | Type | Default | What it does |

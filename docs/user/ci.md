@@ -24,7 +24,7 @@ npx --no stateward check --format github
 plugin or token:
 
 ```text
-::error file=src/status.ts,line=14,col=7,endLine=14,endColumn=13,title=records/table-type-too-loose::`labels` accepts any string key, so a misspelt or missing key still compiles — use `Partial<Record<string, string>>` for keys from outside; for fixed keys, look keys up as `keyof typeof labels` and use `satisfies`
+::error file=src/status.ts,line=14,col=7,endLine=14,endColumn=13,title=records/ambiguous-table::`labels` accepts any string key, so a misspelt or missing key still compiles — use `Partial<Record<string, string>>` for keys from outside; for fixed keys, look keys up as `keyof typeof labels` and use `satisfies`
 ```
 
 Errors show red, warnings yellow. Baselined and ignored findings are not shown. `npx --no` uses the
@@ -137,29 +137,153 @@ npx stateward cache stats
 ## Big projects
 
 stateward raises Node's memory limit itself, to 4 GB or three quarters of the machine's memory (or
-of a container's memory limit) if that is less. The check saves each file's results as it finishes
-them. If it runs out of memory, it starts once more from those results, with a limit half as large
-again when you set none and the machine has room. With `--no-cache` it saves nothing, so that
-second start checks every file again. If it runs out a second time, it says so, keeps what it
-saved for the next run, and exits with 2. To give it more:
+of a container's memory limit) if that is less. `--max-memory <MB>` or `maxMemory` in the config sets
+it; keep it below the machine's memory. `--max-memory` wins over `NODE_OPTIONS`, which wins over
+the config; `STATEWARD_NO_RESPAWN=1` keeps Node's own limit.
 
-```bash
-npx --no stateward check --format github --max-memory 6144
+Two settings decide what happens when a project needs more memory than the limit. Both give the
+same findings whatever they are set to. Each can be given as a flag, as an environment variable
+(for a CI system where the command is hard to edit) or in the config. Precedence: flag, then
+environment variable, then config, then the default.
+
+| Setting  | Flag                                          | Environment variable | Config                                                        | Default |
+| -------- | --------------------------------------------- | -------------------- | ------------------------------------------------------------- | ------- |
+| slices   | `--slices auto\|one\|files:<n>\|heap:<share>` | `STATEWARD_SLICES`   | `slices: "auto"`, `"one"`, `{ files: n }`, `{ heapShare: s }` | `auto`  |
+| restarts | `--restarts <0-9>`                            | `STATEWARD_RESTARTS` | `restarts: n`                                                 | 4       |
+
+They apply to every command that runs the check: `check`, `baseline`, `plan`, `next`, `coverage`,
+`deps`, `guarantees` and the reports a pack adds.
+
+`slices` says when a project's TypeScript type checker is replaced by a new one, which frees what
+the old one computed (more replacements use less memory and take longer):
+
+- `auto`: after the groups of files the memory plan asks for (see below), and whenever the heap
+  holds 70% of the process's heap limit, the checker has added at least 15% of the limit since its
+  first file, and it has checked at least 50 files of that project. The heap is read after a full
+  garbage collection before a checker is renewed, so garbage that is about to go does not count.
+- `one`: one checker per project, never replaced. The fastest where the machine has room.
+- `files:<n>`: a new checker every `n` files of a project. The same groups on every machine.
+- `heap:<share>`: only the heap rule, at a share of the heap limit from 0.5 to 0.9 (it also
+  needs the 15% growth and the 50 files).
+
+`restarts` is how many more processes the check may start after one runs out of memory. The check
+saves each file's results as it finishes them, and each new process starts from those. A process
+is started again only while the one before saved more files than the one before it; one that saves
+no new file ends the run. When it ends, stateward says so, keeps what was saved for the next run,
+and exits with 2. `--restarts 0` stops at the first time it runs out, for a pipeline that should
+fail fast. With `--no-cache` nothing is saved, so each start checks every file again.
+
+| The machine or job                       | Use                                              |
+| ---------------------------------------- | ------------------------------------------------ |
+| A machine with room for the project      | The defaults, or `--slices one` to be fastest    |
+| A small runner or a container            | The defaults, or `--slices heap:0.6`             |
+| The same groups on every machine         | `--slices files:500` (any `n`)                   |
+| A pipeline that should fail fast         | `--restarts 0`                                   |
+
+Where the heap cannot be watched (a runtime other than Node, or one that cannot force a garbage
+collection), the heap rule and the note below are off and only the groups the memory plan asks for
+apply; `check --verbose` says so once. `check --verbose` also prints one line each time the heap
+makes a project start a new checker, and `check --timing` says how many checkers each project used and how many earlier processes ran out
+of memory, with their time.
+
+### When the limit is tight
+
+Before the check builds anything, stateward adds up what it needs whatever the slices do: the
+base, the results it keeps, the parsed programs and one type checker of 50 files. When that is
+more than 70% of the limit, renewing a checker cannot free enough room, and it says so once, with
+the numbers:
+
+```text
+stateward: info: memory is tight: the parsed code and one type checker need about 2,400 MB of the 3,072 MB limit, so the check may be slow or run out of memory
+  = fix: raise the limit with `--max-memory 5120` or `maxMemory: 5120` in the config
 ```
 
-Or set `maxMemory: 6144` in the config. Keep it below the machine's memory. `--max-memory` wins over
-`NODE_OPTIONS`, which wins over the config; `STATEWARD_NO_RESPAWN=1` keeps Node's own limit.
+The suggested limit leaves the parsed code under half of it, rounded up to 512 MB. When the
+machine (or the container) cannot give that much, the note says how much it can give. In a
+terminal, outside CI, stateward then asks `Continue with 3,072 MB? [Y/n]`: Enter or `y` continues,
+`n` stops with exit code 2 and says nothing more than that it stopped. Everywhere else (CI, hooks,
+pipes, the language server, and a command whose output goes to a pager such as `check | less`) it
+prints the note and continues. `--yes` or `STATEWARD_YES=1` skips the question. The note and the
+question come once for a command (`check --fix` checks twice), and a restarted process does not
+print the note again. A limit below what parsing needs still stops the check before it starts.
+
+### Recipes
+
+Each recipe sets the limit and the setting by environment variable, restores the results cache
+(`node_modules/.cache/stateward`, or the folder `STATEWARD_CACHE_DIR` names) and runs the check.
+A cache that is restored makes a restart, and the next run, start from the files already checked.
+
+GitHub Actions (`npx stateward init --ci github` writes the cache steps; add the settings):
+
+```yaml
+- run: npx --no stateward check --format github --max-memory 6144
+  env:
+    STATEWARD_SLICES: heap:0.6
+```
+
+GitLab CI:
+
+```yaml
+stateward:
+  variables:
+    STATEWARD_SLICES: heap:0.6
+  cache:
+    paths:
+      - node_modules/.cache/stateward
+  script:
+    - npx --no stateward check --max-memory 6144
+```
+
+CircleCI:
+
+```yaml
+- restore_cache:
+    keys:
+      - stateward-{{ checksum "package-lock.json" }}
+- run:
+    command: npx --no stateward check --max-memory 6144
+    environment:
+      STATEWARD_SLICES: heap:0.6
+- save_cache:
+    key: stateward-{{ checksum "package-lock.json" }}
+    paths:
+      - node_modules/.cache/stateward
+```
+
+Azure Pipelines:
+
+```yaml
+- task: Cache@2
+  inputs:
+    key: 'stateward | "$(Agent.OS)" | package-lock.json'
+    path: node_modules/.cache/stateward
+- script: npx --no stateward check --max-memory 6144
+  env:
+    STATEWARD_SLICES: heap:0.6
+```
+
+Jenkins, or any job in a Docker container: set the container's memory limit (stateward plans from
+it), keep the cache folder on a volume, and pass the settings as environment variables:
+
+```bash
+docker run --memory 8g -e STATEWARD_SLICES=heap:0.6 -e STATEWARD_RESTARTS=2 \
+  -v stateward-cache:/app/node_modules/.cache/stateward \
+  my-image npx --no stateward check --max-memory 6144
+```
 
 ### Less memory than the project needs
 
 A memory limit you set is also a budget the check plans for. Before building anything, stateward
 reads the project's files (a few seconds on a large one) and estimates from their size how many
-files one TypeScript type checker can take within it. It starts a new checker after each group of
-that many files, and prints the plan once:
+files one TypeScript type checker can take within it. With `auto` it starts a new checker after
+each group of that many files, and prints the plan once:
 
 ```text
 stateward: info: memory budget 3,328 MB: 16 slices of about 677 files
 ```
+
+The estimate is fitted on a few projects. A project whose types are denser holds several times
+more, which is what the heap rule in `auto` is for.
 
 The findings are the same with any number of slices; more slices use less memory and take longer
 (on a project of 10,822 files: 127 s and 4.5 GB with one checker, 267 s and 3.43 GB in 16 slices).

@@ -9,7 +9,7 @@ import { main } from "../src/main.js";
  * printed: each one is the output of a small project in `fixtures/docs-samples/`, checked here.
  * A sample the guides add needs a project here (a line below), and a change to a message that a
  * sample shows fails this test until the guide shows the new text. The release notes
- * (`beta-*`, `rc-*`, `whats-new`) say what a release printed and are left alone.
+ * (`beta-*`, `rc-*`) say what a release printed and are left alone.
  */
 
 const GUIDES = fileURLToPath(new URL("../../../docs/user", import.meta.url));
@@ -29,7 +29,7 @@ const PROJECTS: Readonly<Record<string, string>> = {
   "write-your-own-rule.md team/max-union-members": path.join(EXAMPLES, "basic"),
 };
 
-const RELEASE_NOTES = /^(?:beta-\d+|rc-\d+|whats-new)\.md$/;
+const RELEASE_NOTES = /^(?:beta-\d+|rc-\d+)\.md$/;
 const START = /^(?:error|warning|info)\[([^\]]+)\]: /;
 
 /** The finding blocks of a guide: each from its headline to its `= docs:` line. */
@@ -45,10 +45,13 @@ export function samplesOf(text: string): { rule: string; block: string }[] {
   return found;
 }
 
-/** The blocks `stateward check` prints for a project, as the guides show them (no colour). */
+/**
+ * The blocks `stateward check --verbose` prints for a project, as the guides show them (no
+ * colour): `--verbose` adds the places not checked, which a guide may show too.
+ */
 async function printed(cwd: string): Promise<string[]> {
   let stdout = "";
-  await main(["check"], {
+  await main(["check", "--verbose"], {
     cwd,
     stdout: (t) => (stdout += t),
     stderr: () => undefined,

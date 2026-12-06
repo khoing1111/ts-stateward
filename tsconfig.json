@@ -68,12 +68,6 @@
       "path": "packages/plugin-typeorm/test"
     },
     {
-      "path": "packages/plugin-node"
-    },
-    {
-      "path": "packages/plugin-node/test"
-    },
-    {
       "path": "packages/cli"
     },
     {

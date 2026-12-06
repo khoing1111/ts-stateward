@@ -17,13 +17,24 @@ function where(location: Location, dir: string): string {
   return `${path.relative(dir, location.file).split(path.sep).join("/")}:${String(line)}`;
 }
 
+/** The declaration a finding stands against (`file#offset`), as a place. */
+function against(id: string, dir: string): string {
+  const at = id.lastIndexOf("#");
+  const location = { file: id.slice(0, at), start: Number(id.slice(at + 1)), end: 0 };
+  return `against ${where(location, dir)}`;
+}
+
 function show(finding: Finding, dir: string): string[] {
   const head = `${finding.kind === "problem" ? finding.severity : "not checked"} ${where(finding.location, dir)}: ${finding.message}`;
   const notes =
     finding.kind === "problem"
       ? finding.related.map((note) => `note ${where(note.location, dir)}: ${note.message}`)
       : [];
-  return [head, `fix: ${finding.hint}`, ...notes];
+  // A place not checked names the stated contexts it leaves unproven, so their guarantee reads
+  // "not checked" there.
+  const named =
+    finding.kind === "unknown" ? (finding.guarantees ?? []).map((id) => against(id, dir)) : [];
+  return [head, `fix: ${finding.hint}`, ...notes, ...named];
 }
 
 function run(name: string, addons: readonly string[] = []): string[][] {
@@ -73,21 +84,20 @@ describe("react-context/provider-missing: a context stated required", () => {
   );
 
   it(
-    "makes a component picked at run time an error, with the path to it and how to make it provable",
+    "makes a component picked at run time not checked for the context, never an error, with how to make it provable",
     { timeout: SLOW },
     () => {
+      // Q25 (0036): what cannot be followed is "not checked", against the stated declaration.
       expect(run("stated-dynamic")).toEqual([
         [
-          "error src/Panels.tsx:4: `Settings` reads `ThemeCtx` (stated required), but no entry point renders it",
+          "not checked src/Panels.tsx:4: not checked: whether `Settings` is under the Provider of `ThemeCtx` (stated required): no entry point renders it",
           "fix: one of\n- render it from the app, under the Provider\n- or list it in `entries` in the react-context options",
-          STATED("src/contexts.ts:5", "ThemeCtx"),
+          "against src/contexts.ts:5",
         ],
         [
-          "error src/Panels.tsx:16: `ThemeCtx` (stated required) is not proven: the component behind `<Panel>` cannot be followed",
+          "not checked src/Panels.tsx:16: not checked: the component behind `<Panel>`, for `ThemeCtx` (stated required): it is chosen at run time",
           "fix: one of\n- render the component directly; constant maps are checked by the dynamic-components add-on\n- or pass the value to the component as a prop instead of through the context",
-          "note src/main.tsx:8: `<App>` is rendered",
-          "note src/main.tsx:5: `<Dashboard>` is rendered",
-          STATED("src/contexts.ts:5", "ThemeCtx"),
+          "against src/contexts.ts:5",
         ],
       ]);
     },
@@ -107,9 +117,9 @@ describe("react-context/provider-missing: a context stated required", () => {
     () => {
       expect(run("stated-recognition")).toEqual([
         [
-          "error src/main.tsx:5: `Unreached` reads `AuthCtx` (stated required), but no entry point renders it",
+          "not checked src/main.tsx:5: not checked: whether `Unreached` is under the Provider of `AuthCtx` (stated required): no entry point renders it",
           "fix: one of\n- render it from the app, under the Provider\n- or list it in `entries` in the react-context options",
-          STATED("src/contexts.ts:9", "AuthCtx"),
+          "against src/contexts.ts:9",
         ],
         [
           ...missing("src/main.tsx:14", "Profile", "AuthCtx"),
@@ -134,12 +144,12 @@ describe("react-context/provider-missing: a context stated required", () => {
     },
   );
 
-  it("is an error, never a silent pass, when it finds no entry point", { timeout: SLOW }, () => {
+  it("is not checked, never a silent pass, when it finds no entry point", { timeout: SLOW }, () => {
     expect(run("stated-no-entry")).toEqual([
       [
-        "error src/contexts.ts:5: `ThemeCtx` (stated required) cannot be proven: no entry point is found",
+        "not checked src/contexts.ts:5: not checked: the Providers of `ThemeCtx` (stated required): no entry point is found",
         "fix: one of\n- render the app with `createRoot(…).render(<App/>)`\n- or list the entry point in `entries` in the react-context options",
-        STATED("src/contexts.ts:5", "ThemeCtx"),
+        "against src/contexts.ts:5",
       ],
     ]);
   });

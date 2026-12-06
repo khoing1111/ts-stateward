@@ -397,15 +397,6 @@ const REVIEW_FINDINGS: Record<string, Shown[]> = {
         '`config.get("PORT", "3000")` reads `PORT`, which `Env` types as `number`, with a `string` default',
     },
   ],
-  "review-input": [
-    {
-      at: "status",
-      file: "app.ts",
-      hint: 'use `@IsIn(["draft", "paid"])`',
-      kind: "problem",
-      message: '`status` accepts any string, but its type is `"draft" | "paid"`',
-    },
-  ],
   "review-guard": [
     {
       at: "true",

@@ -58,8 +58,8 @@ beforeAll(() => {
       "  plugins: [errors()],",
       "  facts: {",
       '    "config-lib": { go: { throws: ["ConfigError"] }, later: { rejects: ["ConfigError"] } },',
-      '    "cmd-lib": { "Client.hget": { external: true }, "ClientCommander.hset": { external: true }, del: { external: true } },',
-      '    "absent-lib": { connect: { external: true } },',
+      '    "cmd-lib": { "Client.hget": { neverRejects: true }, "ClientCommander.hset": { neverRejects: true }, del: { neverRejects: true } },',
+      '    "absent-lib": { connect: { neverRejects: true } },',
       "  },",
       "};",
       "",
@@ -104,7 +104,7 @@ describe("stateward deps", { timeout: 30_000 }, () => {
     expect(stdout).toBe(
       [
         "package       version  facts    called  mapped  unknown, and why",
-        // Changed by R132: kinds are strict, so a line with only `external` states no errors.
+        // Changed by R132: kinds are strict, so a line with only `neverRejects` states no errors.
         "cmd-lib       1.0.0    unknown       1       0  its errors are not stated: ClientCommander.hget; add facts in your config",
         "config-lib    3.0.0    config        2       2",
         "declared-lib  1.2.3    unknown       2       0  its errors are not stated: fetchIt and parse; add facts in your config",

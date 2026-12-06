@@ -248,4 +248,43 @@ export const RULES = {
       },
     },
   },
+  "convention/combine-states-to-eliminate-invalid-state": {
+    kind: "file",
+    meta: {
+      description:
+        "Two or more `useState` values of one component that the code only ever sets in some combinations: one state would hold exactly those combinations.",
+      summary: "`useState` values set only in some combinations, which one state would hold",
+      defaultSeverity: "info",
+      tier: "convention",
+      group: "state",
+      needsTypes: { library: "React", modules: ["react"] },
+      options: {
+        components: {
+          kind: "string",
+          default: "all",
+          oneOf: ["all", "marked"],
+          description:
+            'Which components to read: "all", or "marked" for only those with `// stateward-check <rule>` above them.',
+        },
+        suggestions: {
+          kind: "number",
+          default: 2,
+          min: 1,
+          max: 3,
+          integer: true,
+          description: "How many ways to combine the states each finding lists, 1 to 3.",
+        },
+        severities: {
+          kind: "severities",
+          default: {},
+          kinds: {
+            "never-reached":
+              "combinations no write of the component reaches (one state follows from another, or states never set together)",
+            "contradicting-write": "a write that leaves the combinations every other write keeps",
+          },
+          description: "The severity of each kind of finding.",
+        },
+      },
+    },
+  },
 } as const satisfies Readonly<Record<string, RuleDeclaration>>;

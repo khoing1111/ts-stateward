@@ -1,5 +1,13 @@
-import { MIN_MAX_MEMORY, PRESETS, isMaxMemory, isPreset, orList } from "@stateward/core/internal";
-import type { ParseResult, Preset } from "@stateward/core/internal";
+import {
+  MIN_MAX_MEMORY,
+  PRESETS,
+  isMaxMemory,
+  isPreset,
+  orList,
+  parseSlicesText,
+  parseRestartsText,
+} from "@stateward/core/internal";
+import type { CheckerSetting, ParseResult, Preset } from "@stateward/core/internal";
 import { PACK_NAMES, isPackName } from "./init.js";
 import type { PackName } from "./init.js";
 import type { Scope } from "./changed.js";
@@ -12,8 +20,24 @@ export type OutputFormat = "pretty" | "json";
 /** `check` also prints GitHub Actions annotations. */
 export type CheckFormat = OutputFormat | "github";
 
+/**
+ * What every command that runs the check engine takes (the `ANALYSES`): the memory the run is
+ * planned for, when a project's type checker is renewed, how many more processes a run that runs
+ * out of memory may start, and whether the question about a tight limit is answered.
+ */
+export type EngineFlags = {
+  /** `--max-memory <MB>`: the memory budget the check plans for (bin.ts also sets the heap). */
+  maxMemory: number | undefined;
+  /** `--slices`: when a project's type checker is renewed (`CheckerStrategy`). */
+  slices: CheckerSetting | undefined;
+  /** `--restarts <n>`: bin.ts acts on it (heap.ts); checked here. */
+  restarts: number | undefined;
+  /** `--yes`: do not ask whether to continue when the memory limit is tight. */
+  yes: boolean;
+};
+
 export type Command =
-  | {
+  | (EngineFlags & {
       kind: "check";
       format: CheckFormat;
       /** Whether `--format` was given; without it, a GitHub Actions run gets a hint. */
@@ -46,26 +70,24 @@ export type Command =
       timing: boolean;
       /** `--verify-fixes`: with `--format json`, try each fix and say whether it compiles. */
       verifyFixes: boolean;
-      /** `--max-memory <MB>`: the memory budget the check plans for (bin.ts also sets the heap). */
-      maxMemory: number | undefined;
-    }
-  | {
+    })
+  | (EngineFlags & {
       kind: "baseline";
       prune: boolean;
       cwd: string | undefined;
       config: string | undefined;
       /** `--no-cache`: neither read nor write the results of earlier runs. */
       noCache: true | undefined;
-    }
-  | {
+    })
+  | (EngineFlags & {
       kind: "plan";
       format: OutputFormat;
       cwd: string | undefined;
       config: string | undefined;
       /** `--no-cache`: neither read nor write the results of earlier runs. */
       noCache: true | undefined;
-    }
-  | {
+    })
+  | (EngineFlags & {
       kind: "next";
       anyway: boolean;
       baseline: boolean;
@@ -73,8 +95,8 @@ export type Command =
       config: string | undefined;
       /** `--no-cache`: neither read nor write the results of earlier runs. */
       noCache: true | undefined;
-    }
-  | {
+    })
+  | (EngineFlags & {
       kind: "coverage";
       format: OutputFormat;
       /** `--facts`: the package calls not checked for want of a `facts` line, ranked, and a block to paste. */
@@ -83,7 +105,7 @@ export type Command =
       config: string | undefined;
       /** `--no-cache`: neither read nor write the results of earlier runs. */
       noCache: true | undefined;
-    }
+    })
   | {
       kind: "init";
       cwd: string | undefined;
@@ -102,27 +124,27 @@ export type Command =
       force: boolean;
     }
   | { kind: "explain"; ruleId: string; cwd: string | undefined; config: string | undefined }
-  | {
+  | (EngineFlags & {
       kind: "deps";
       format: OutputFormat;
       cwd: string | undefined;
       config: string | undefined;
       /** `--no-cache`: neither read nor write the results of earlier runs. */
       noCache: true | undefined;
-    }
-  | {
+    })
+  | (EngineFlags & {
       kind: "guarantees";
       format: OutputFormat;
       cwd: string | undefined;
       config: string | undefined;
       /** `--no-cache`: neither read nor write the results of earlier runs. */
       noCache: true | undefined;
-    }
+    })
   /**
    * A command no built-in has that may be a report a pack contributes (`Plugin.reports`), such as
    * `routes`: the config decides, when the command runs.
    */
-  | {
+  | (EngineFlags & {
       kind: "report";
       name: string;
       format: OutputFormat;
@@ -130,7 +152,7 @@ export type Command =
       config: string | undefined;
       /** `--no-cache`: neither read nor write the results of earlier runs. */
       noCache: true | undefined;
-    }
+    })
   /** `<name> --help` for a name that may be a pack's report. */
   | { kind: "report-help"; name: string; cwd: undefined }
   /** `--cwd`: the project whose results cache is shown or cleaned. */
@@ -170,6 +192,8 @@ type Options = {
   baseline: boolean;
   /** `--max-memory <MB>`: bin.ts acts on it before anything runs (heap.ts); checked here. */
   maxMemory: number | undefined;
+  slices: CheckerSetting | undefined;
+  restarts: number | undefined;
   positionals: readonly string[];
 };
 
@@ -185,6 +209,8 @@ const VALUE_OPTIONS: readonly string[] = [
   "--rule",
   "--group",
   "--max-memory",
+  "--slices",
+  "--restarts",
 ];
 
 /** The commands that analyse the project, where `--max-memory` and `--no-cache` apply. */
@@ -248,6 +274,8 @@ function parseOptions(args: readonly string[]): ParseResult<Options> {
     facts: false,
     baseline: false,
     maxMemory: undefined,
+    slices: undefined,
+    restarts: undefined,
     positionals: [],
   };
   const positionals: string[] = [];
@@ -370,6 +398,14 @@ function parseOptions(args: readonly string[]): ParseResult<Options> {
         };
       }
       options.maxMemory = mb;
+    } else if (arg === "--slices") {
+      const parsedValue = parseSlicesText(value, "--slices");
+      if (!parsedValue.ok) return { ok: false, errors: [parsedValue.error] };
+      options.slices = parsedValue.value;
+    } else if (arg === "--restarts") {
+      const parsedValue = parseRestartsText(value, "--restarts");
+      if (!parsedValue.ok) return { ok: false, errors: [parsedValue.error] };
+      options.restarts = parsedValue.value;
     } else if (arg === "--ci") {
       if (value !== "github") {
         return { ok: false, errors: [`--ci must be "github", not "${value}"`] };
@@ -470,6 +506,8 @@ function commandOf(given: string | { report: string }, parsed: Options): ParseRe
     facts,
     baseline,
     maxMemory,
+    slices,
+    restarts,
     positionals,
   } = parsed;
   if (max !== undefined && (name !== "check" || format === "json" || format === "github")) {
@@ -509,6 +547,15 @@ function commandOf(given: string | { report: string }, parsed: Options): ParseRe
       ok: false,
       errors: [`--max-memory only applies to ${ANALYSES.join(", ")}`],
     };
+  }
+  if (restarts !== undefined && !ANALYSES.includes(name)) {
+    return {
+      ok: false,
+      errors: [`--restarts only applies to ${ANALYSES.join(", ")}`],
+    };
+  }
+  if (slices !== undefined && !ANALYSES.includes(name)) {
+    return { ok: false, errors: [`--slices only applies to ${ANALYSES.join(", ")}`] };
   }
   if (name !== "check" && verbose !== undefined) {
     return { ok: false, errors: ["--verbose only applies to check"] };
@@ -609,8 +656,8 @@ function commandOf(given: string | { report: string }, parsed: Options): ParseRe
   if (name !== "next" && anyway) {
     return { ok: false, errors: ["--anyway only applies to next"] };
   }
-  if (name !== "init" && yes) {
-    return { ok: false, errors: ["--yes only applies to init"] };
+  if (name !== "init" && !ANALYSES.includes(name) && yes) {
+    return { ok: false, errors: [`--yes only applies to init, ${ANALYSES.join(", ")}`] };
   }
   if (name !== "init" && packs !== undefined) {
     return { ok: false, errors: ["--packs only applies to init"] };
@@ -618,13 +665,22 @@ function commandOf(given: string | { report: string }, parsed: Options): ParseRe
   if (name !== "init" && preset !== undefined) {
     return { ok: false, errors: ["--preset only applies to init"] };
   }
+  const engine: EngineFlags = { maxMemory, slices, restarts, yes };
   // "github" was refused above for every command but check.
   const plainFormat: OutputFormat = format === "json" ? "json" : "pretty";
   if (typeof given !== "string") {
     return positionals.length === 0
       ? {
           ok: true,
-          value: { kind: "report", name: given.report, format: plainFormat, cwd, config, noCache },
+          value: {
+            kind: "report",
+            name: given.report,
+            format: plainFormat,
+            cwd,
+            config,
+            noCache,
+            ...engine,
+          },
         }
       : {
           ok: false,
@@ -655,28 +711,39 @@ function commandOf(given: string | { report: string }, parsed: Options): ParseRe
               dryRun,
               timing,
               verifyFixes,
-              maxMemory,
+              ...engine,
             },
           }
         : { ok: false, errors: [`check takes no arguments, got "${positionals.join(" ")}"`] };
     case "baseline":
       return positionals.length === 0
-        ? { ok: true, value: { kind: "baseline", prune, cwd, config, noCache } }
+        ? { ok: true, value: { kind: "baseline", prune, cwd, config, noCache, ...engine } }
         : { ok: false, errors: [`baseline takes no arguments, got "${positionals.join(" ")}"`] };
     case "coverage":
       return positionals.length === 0
         ? {
             ok: true,
-            value: { kind: "coverage", format: plainFormat, facts, cwd, config, noCache },
+            value: {
+              kind: "coverage",
+              format: plainFormat,
+              facts,
+              cwd,
+              config,
+              noCache,
+              ...engine,
+            },
           }
         : { ok: false, errors: [`coverage takes no arguments, got "${positionals.join(" ")}"`] };
     case "plan":
       return positionals.length === 0
-        ? { ok: true, value: { kind: "plan", format: plainFormat, cwd, config, noCache } }
+        ? {
+            ok: true,
+            value: { kind: "plan", format: plainFormat, cwd, config, noCache, ...engine },
+          }
         : { ok: false, errors: [`plan takes no arguments, got "${positionals.join(" ")}"`] };
     case "next":
       return positionals.length === 0
-        ? { ok: true, value: { kind: "next", anyway, baseline, cwd, config, noCache } }
+        ? { ok: true, value: { kind: "next", anyway, baseline, cwd, config, noCache, ...engine } }
         : { ok: false, errors: [`next takes no arguments, got "${positionals.join(" ")}"`] };
     case "init":
       return positionals.length === 0
@@ -707,11 +774,17 @@ function commandOf(given: string | { report: string }, parsed: Options): ParseRe
     }
     case "deps":
       return positionals.length === 0
-        ? { ok: true, value: { kind: "deps", format: plainFormat, cwd, config, noCache } }
+        ? {
+            ok: true,
+            value: { kind: "deps", format: plainFormat, cwd, config, noCache, ...engine },
+          }
         : { ok: false, errors: [`deps takes no arguments, got "${positionals.join(" ")}"`] };
     case "guarantees":
       return positionals.length === 0
-        ? { ok: true, value: { kind: "guarantees", format: plainFormat, cwd, config, noCache } }
+        ? {
+            ok: true,
+            value: { kind: "guarantees", format: plainFormat, cwd, config, noCache, ...engine },
+          }
         : {
             ok: false,
             errors: [`guarantees takes no arguments, got "${positionals.join(" ")}"`],

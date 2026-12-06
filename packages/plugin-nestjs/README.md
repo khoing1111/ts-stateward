@@ -40,20 +40,19 @@ One rule's severity (`error`, `warning`, `info` or `off`), and its options, go u
 rules: {
   "nestjs/config-type-mismatch": "warning",
   // a severity and options; this option is at its default, the rule's page lists them all
-  "nestjs/validator-type-mismatch": ["error", { closedSets: false }],
+  "nestjs/error-becomes-500": ["error", { unstatedCalls: "summary" }],
 },
 ```
 
 Add-on rules stay off until you list their add-on:
 
 ```ts
-addons: ["nestjs/delete-returns-404", "nestjs/error-becomes-500", "nestjs/stateful-singleton", "nestjs/validator-type-mismatch"],
+addons: ["nestjs/delete-returns-404", "nestjs/error-becomes-500", "nestjs/stateful-singleton"],
 ```
 
 - `nestjs/delete-returns-404`: `delete-returns-404`
 - `nestjs/error-becomes-500`: `error-becomes-500`
 - `nestjs/stateful-singleton`: `stateful-singleton`
-- `nestjs/validator-type-mismatch`: `validator-type-mismatch`
 
 Every key of the config: [config.md](https://github.com/khoing1111/ts-stateward/blob/main/docs/user/config.md).
 
@@ -76,7 +75,7 @@ POST /api/items  ItemsController.create  src/items.controller.ts:25
   parameters:
     body  @Body()  CreateItemDto  receives validated by ValidationPipe
       name    string            accepts string
-      status  "draft" | "paid"  accepts string  nestjs/validator-type-mismatch
+      status  "draft" | "paid"  accepts string
 ```
 
 <!-- generated:rules -->
@@ -92,7 +91,6 @@ POST /api/items  ItemsController.create  src/items.controller.ts:25
 | [input-type-mismatch](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/nestjs/input-type-mismatch.md) | a NestJS handler parameter whose declared type differs from what Nest passes | A NestJS handler parameter whose declared type differs from the value Nest passes: a string for a `number`, a body no pipe validates. | Core | error | error |
 | [optional-allows-null](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/nestjs/optional-allows-null.md) | `@IsOptional()` allows `null` for a property whose type does not include it | `@IsOptional()` on a property of a JSON body DTO whose type does not include `null`: `@IsOptional()` allows `null`. | Core | warning | warning |
 | [undeclared-fields-accepted](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/nestjs/undeclared-fields-accepted.md) | a `ValidationPipe` without `whitelist` | A `ValidationPipe` without `whitelist` that reads DTOs: a request can carry fields the DTO does not declare, and the handler gets them. | Core | error | error |
-| [validator-type-mismatch](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/nestjs/validator-type-mismatch.md) | a DTO property whose validators accept more than its type | A DTO property whose class-validator decorators accept values its type does not allow: `@IsString()` on `"draft" \| "paid"`, a property with no validator, a nested object without `@Type`. | Add-on `validator-type-mismatch` | error | error |
 | [shutdown-hooks-not-enabled](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/nestjs/shutdown-hooks-not-enabled.md) | an app with shutdown hooks that does not call `enableShutdownHooks()` | A NestJS app whose providers or modules have `onModuleDestroy`, `beforeApplicationShutdown` or `onApplicationShutdown`, and that does not call `enableShutdownHooks()`: on SIGTERM those hooks never run. | Core | error | error |
 | [singleton-becomes-request-scoped](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/nestjs/singleton-becomes-request-scoped.md) | a provider that must be a singleton made request-scoped by a dependency | A NestJS provider that must be a singleton (a Passport strategy, a class with `@Cron`, a gateway before NestJS 12, a class with lifecycle hooks, or one declared `Scope.DEFAULT`) that a request-scoped dependency makes request-scoped. | Core | error | error |
 | [stateful-singleton](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/nestjs/stateful-singleton.md) | a singleton provider whose methods keep state between calls | A NestJS provider that is one instance for all requests and whose methods keep state between calls: they set a field, change a collection the class creates, or write a module variable. | Add-on `stateful-singleton` | warning | warning |

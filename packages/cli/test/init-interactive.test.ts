@@ -161,7 +161,7 @@ describe("stateward init, on a terminal", () => {
 
   it("asks again, saying why, for numbers it does not know and for an empty choice", async () => {
     const result = await init(["99", "1 2 3 5", "abc", "", ""]);
-    expect(result.transcript).toContain('"99" is not a pack number; type numbers from 1 to 11');
+    expect(result.transcript).toContain('"99" is not a pack number; type numbers from 1 to 10');
     expect(result.transcript).toContain("Pick at least one pack.");
     expect(config()).toContain("plugins: [unions(), records(), asyncFlow(), errors()],");
     expect(result.prompts).toBe(5);
@@ -357,8 +357,7 @@ describe("a recorded session", () => {
         7. [ ] reducers       A reducer reaches every state it declares and can leave every state it enters.
         8. [x] react          Values that effects and memoized components depend on keep their identity; effects do not copy state, loop, leak or race; state updates see the latest state; flags do not stand in for one state.
         9. [ ] nestjs         NestJS (experimental): what handlers receive and send, guards, provider scopes and config reads, checked against their types.
-        10. [ ] typeorm        TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.
-        11. [ ] node           Node and TypeScript backends (experimental): calls that are not given the \`AbortSignal\` in scope, and external data used as a type without validation.
+        10. [ ] typeorm        TypeORM (experimental): queries that leave their transaction, miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.
       Type numbers to toggle (for example 2 4), or press Enter to accept: 5
 
       Which preset?

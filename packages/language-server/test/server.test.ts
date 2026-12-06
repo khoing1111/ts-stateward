@@ -1731,11 +1731,11 @@ const GUARANTEES: Readonly<Record<string, string>> = {
   ].join("\n"),
   "src/guarantees.ts": [
     'import { createContext, type Context } from "react";',
-    'export type RequiredContext<T> = Context<T> & { readonly __guarantee?: "required-context" };',
+    'export type RequiredContext<T> = Context<T> & { readonly "__guarantee:required-context"?: true };',
     "export function requiredContext<T>(): RequiredContext<T> {",
     "  return createContext<T>(undefined as never);",
     "}",
-    'export type Owned<T> = T & { readonly __guarantee?: "owned" };',
+    'export type Owned<T> = T & { readonly "__guarantee:owned"?: true };',
     'export type SingleProvider<T = unknown> = T & { readonly "__guarantee:single-provider"?: true };',
     'export type Stable<T = unknown> = T & { readonly "__guarantee:stable"?: true };',
     "",
@@ -1784,6 +1784,43 @@ const GUARANTEES: Readonly<Record<string, string>> = {
   "src/toolbar.ts": [
     'import { session } from "./session";',
     "export function onLogout(): void { session.user = null; }",
+    "",
+  ].join("\n"),
+};
+
+/**
+ * `ThemeContext` is proven under `<Page>`, but `main.tsx` also renders a component chosen at run
+ * time (`<Picked/>`), which the rule cannot follow; the config turns the rule off for that file.
+ */
+const PICKED_RULE_OFF: Readonly<Record<string, string>> = {
+  "tsconfig.json": TSCONFIG,
+  "stateward.config.ts": [
+    'import { reactContext } from "@stateward/plugin-react-context";',
+    "export default {",
+    '  preset: "recommended",',
+    '  plugins: [reactContext({ entries: [{ file: "src/main.tsx", export: "App" }] })],',
+    '  overrides: [{ files: ["src/main.tsx"], rules: { "react-context/provider-missing": "off" } }],',
+    "};",
+    "",
+  ].join("\n"),
+  "src/guarantees.ts": GUARANTEES["src/guarantees.ts"] ?? "",
+  "src/contexts.ts": [
+    'import { requiredContext } from "./guarantees";',
+    "export const ThemeContext = requiredContext<{ dark: boolean }>();",
+    "",
+  ].join("\n"),
+  "src/Page.tsx": [
+    'import { useContext } from "react";',
+    'import { ThemeContext } from "./contexts";',
+    'function Reader() { return <h1>{useContext(ThemeContext).dark ? "d" : "l"}</h1>; }',
+    "export function Page() { return <ThemeContext.Provider value={{ dark: true }}><Reader /></ThemeContext.Provider>; }",
+    "",
+  ].join("\n"),
+  "src/main.tsx": [
+    'import type { ComponentType } from "react";',
+    'import { Page } from "./Page";',
+    "declare function pick(): ComponentType;",
+    "export function App() { const Picked = pick(); return <main><Page /><Picked /></main>; }",
     "",
   ].join("\n"),
 };
@@ -1859,6 +1896,31 @@ describe("language server: stated guarantees", { timeout: 20_000 }, () => {
     );
     // Not on a marked declaration: no guarantee.
     expect((await hover("src/session.ts", 2, 1)) ?? "").not.toContain("Guaranteed");
+  });
+
+  it("does not read proven where the rule is off for a place it could not follow", async () => {
+    const dir = scratchProject("ls-guarantees-off-", PICKED_RULE_OFF);
+    const inbox = collect(connect(dir));
+    inbox.client.sendNotification("initialized", {}).catch(rethrow);
+    const uri = (file: string): string => pathToFileURL(path.join(dir, file)).href;
+    for (const file of ["src/contexts.ts", "src/main.tsx"]) {
+      await inbox.client.sendNotification("textDocument/didOpen", {
+        textDocument: {
+          uri: uri(file),
+          languageId: "typescriptreact",
+          version: 1,
+          text: PICKED_RULE_OFF[file],
+        },
+      });
+    }
+    await inbox.until(() => inbox.statuses.length > 0);
+    const answer: unknown = await inbox.client.sendRequest("textDocument/hover", {
+      textDocument: { uri: uri("src/contexts.ts") },
+      position: { line: 1, character: 15 },
+    });
+    const text = JSON.stringify(answer);
+    expect(text).toContain("**Guaranteed:**");
+    expect(text).not.toContain("proven for");
   });
 
   it("puts a code lens above each marked declaration that lists what it covers", async () => {

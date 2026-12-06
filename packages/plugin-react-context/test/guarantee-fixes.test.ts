@@ -195,31 +195,4 @@ describe("react-context: stating a guarded context required", () => {
       expect(check.refactors(src("contexts.ts"), 0, 0)).toEqual([]);
     },
   );
-
-  it(
-    "rewrites a guarantees file in the 1.1.0 form to one property per trait, which compiles",
-    { timeout: SLOW },
-    () => {
-      const legacy = GUARANTEES_TEXT.replace(
-        '{ readonly "__guarantee:required-context"?: true }',
-        '{ readonly __guarantee?: "required-context" }',
-      );
-      expect(legacy).not.toBe(GUARANTEES_TEXT);
-      writeFileSync(src("guarantees.ts"), legacy);
-      const check = checker();
-      check.check();
-      const at = legacy.indexOf("__guarantee?");
-      const actions = check.refactors(src("guarantees.ts"), at, at);
-      expect(actions.map((action) => action.title)).toEqual([
-        "Rewrite the guarantee marker to the 1.2 form (one property per trait)",
-      ]);
-      apply(actions.flatMap((action) => action.edits));
-      expect(readFileSync(src("guarantees.ts"), "utf8")).toBe(GUARANTEES_TEXT);
-      expect(typeErrors(dir)).toBe("");
-      // The new form is not offered again.
-      const after = checker();
-      after.check();
-      expect(after.refactors(src("guarantees.ts"), at, at)).toEqual([]);
-    },
-  );
 });

@@ -1,0 +1,13 @@
+{
+  "reactContext": {
+    "entries": [{ "file": "src/a.tsx", "export": "App" }]
+  },
+  "overrides": [
+    {
+      "files": ["src/a.tsx"],
+      "rules": {
+        "react-context/provider-missing": "off"
+      }
+    }
+  ]
+}

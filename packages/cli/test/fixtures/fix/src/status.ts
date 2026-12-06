@@ -1,6 +1,6 @@
 export type Status = "idle" | "uploading" | "failed";
 
-// stateward-ignore unions/default-hides-cases: a failed upload shows the default label
+// stateward-ignore unions/non-exhaustive-switch, unions/ambiguous-discriminant: a failed upload shows the default label
 export function label(status: Status): string {
   switch (status) {
     case "idle":
@@ -12,7 +12,7 @@ export function label(status: Status): string {
   }
 }
 
-// stateward-ignore unions/default-hides-cases: only an idle upload has its own icon
+// stateward-ignore unions/non-exhaustive-switch, unions/ambiguous-discriminant: only an idle upload has its own icon
 export function icon(status: Status): string {
   switch (status) {
     case "idle":

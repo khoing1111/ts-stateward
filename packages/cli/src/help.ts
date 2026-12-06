@@ -31,7 +31,7 @@ const NO_CACHE: readonly [string, string] = [
 export const COMMAND_HELP = {
   check: {
     usage:
-      "check [--format pretty|json|github] [--max <n>] [--max-warnings <n>] [--rule <rule> | --group <group>] [--no-cache] [--no-baseline] [--no-ignores] [--changed [<base>] | --staged] [--verify-fixes] [--fix [--dry-run]] [--verbose] [--timing] [--max-memory <MB>] [--config <file>] [--cwd <dir>]",
+      "check [--format pretty|json|github] [--max <n>] [--max-warnings <n>] [--rule <rule> | --group <group>] [--no-cache] [--no-baseline] [--no-ignores] [--changed [<base>] | --staged] [--verify-fixes] [--fix [--dry-run]] [--verbose] [--timing] [--max-memory <MB>] [--yes] [--slices auto|one|files:<n>|heap:<share>] [--restarts <n>] [--config <file>] [--cwd <dir>]",
     summary:
       "List the problems in your code, each with the change to make. Exit code: 0 when there is no error, 1 when there is an error (or more warnings than --max-warnings), 2 when stateward could not run, or a rule failed.",
     options: [
@@ -56,11 +56,23 @@ export const COMMAND_HELP = {
       ],
       [
         "--fix",
-        "apply the fixes that are safe without review, check again, and say what is left; also renames old rule ids in the config, and in a terminal writes the `facts` lines you choose for the places not checked; with --rule, --group and --changed it fixes only those; accepted (baselined) problems are not fixed",
+        "apply the fixes that are safe without review, check again, and say what is left; in a terminal it also writes the `facts` lines you choose for the places not checked; with --rule, --group and --changed it fixes only those; accepted (baselined) problems are not fixed",
       ],
       [
         "--dry-run",
         "with --fix: print what would change as a diff, the config's renames included, and write nothing; the `facts` lines are only counted",
+      ],
+      [
+        "--yes",
+        "do not ask whether to continue when the memory limit is tight (the question is only asked in a terminal, outside CI; also STATEWARD_YES=1)",
+      ],
+      [
+        "--slices <auto|one|files:<n>|heap:<share>>",
+        "when a project's type checker is renewed to free memory: auto (default: the memory plan and the live heap), one (never), files:<n> (every n files), heap:<share> (when the heap holds that share, 0.5 to 0.9, of its limit); the findings are the same (also `slices` in the config, STATEWARD_SLICES)",
+      ],
+      [
+        "--restarts <n>",
+        "how many more processes a check that runs out of memory may start, 0 to 9 (default: 4; 0 stops at the first; also `restarts` in the config, STATEWARD_RESTARTS)",
       ],
       [
         "--verify-fixes",

@@ -31,32 +31,6 @@ describe("errors/catch-misses-error option `ignoreClasses`", () => {
   });
 });
 
-describe("errors/catch-hides-unexpected option `restUsesError`", () => {
-  it("reports a last branch that never uses the error, only when set", () => {
-    const dir = "catch-hides-unexpected/not-flagged";
-    expect(count(dir, "catch-hides-unexpected", {})).toBe(0);
-    expect(
-      brief(checkWith(fixture(dir), "catch-hides-unexpected", ["error", { restUsesError: true }])),
-    ).toEqual([
-      "error handled.ts: `catch` handles errors other than `NotFoundError` without looking at `e`",
-    ]);
-    // The branch is generic: rethrow, use the error there, or turn the option off.
-    const [finding] = checkWith(fixture(dir), "catch-hides-unexpected", [
-      "error",
-      { restUsesError: true },
-    ]);
-    expect(finding?.hint).toBe(
-      [
-        "one of",
-        "- rethrow the rest, so they reach the caller",
-        "    throw e;",
-        "- or use `e` in the branch that handles the rest: report it, record it or wrap it",
-        "- or, if that branch is right for every other error, set the rule's `restUsesError` option to `false`",
-      ].join("\n"),
-    );
-  });
-});
-
 describe("errors/finally-can-throw option `severities`", () => {
   const dir = fixture("finally-can-throw/flagged");
   const severities = (setting: SeverityMap): string[] =>

@@ -302,11 +302,6 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Whether a cache entry's key is a ledger's, not a rule's result. */
-export function isLedgerKey(key: string): boolean {
-  return key.startsWith(LEDGER_PREFIX);
-}
-
 /** A rule's marks with its id, for the run's ledger. */
 export function withRule(ruleId: string, marks: readonly RuleMark[]): LedgerMark[] {
   return marks.map((mark) => ({ ruleId, ...mark }));

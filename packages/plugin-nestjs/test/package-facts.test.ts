@@ -190,13 +190,11 @@ describe("facts for a package's NestJS classes: the config", () => {
         },
       },
       dir,
-      "stateward.config.mjs",
-      () => undefined,
       (name, entry) => (name === "@acme/nest-kit" && entry === "JwtGuard" ? 7 : undefined),
     );
     expect(parsed.ok ? [] : parsed.errors).toEqual([
       'facts["@acme/nest-kit"]["AxiosErrorExceptionFilter"].catches must be a non-empty array of error classes, like ["package:axios#AxiosError"], or ["*"] for every error',
-      'facts["@acme/nest-kit"]["AxiosErrorExceptionFilter"]: unknown fact "catch"; facts are "throws", "rejects", "returns", "neverRejects", "cleanup", "catches", "authenticates", "external", "extends" or "inheritedFacts"',
+      'facts["@acme/nest-kit"]["AxiosErrorExceptionFilter"]: unknown fact "catch"; facts are "throws", "rejects", "returns", "neverRejects", "cleanup", "catches", "authenticates", "extends" or "inheritedFacts"',
       'facts["@acme/nest-kit"]["JwtGuard"] (line 7).authenticates must be true or false',
       'facts["@acme/nest-kit"]["OtherFilter"].catches must be a non-empty array of error classes, like ["package:axios#AxiosError"], or ["*"] for every error',
     ]);

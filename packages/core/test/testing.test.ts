@@ -31,6 +31,21 @@ describe("messageProblems: a hint with a code example", () => {
       "fix hint example line is 101 characters; at most 100",
     ]);
   });
+
+  it("allows a union type of up to 6 cases, one per line, and two comments; not a seventh case", () => {
+    const union = (cases: number) =>
+      [
+        "combine them into one state:",
+        "    type S =",
+        ...Array.from({ length: cases }, (_, index) => `      | { status: "c${String(index)}" }`),
+        "      // and 2 more cases",
+        "    // keeps the 8 combinations the code reaches",
+      ].join("\n");
+    expect(messageProblems(problem({ hint: union(6) }))).toEqual([]);
+    expect(messageProblems(problem({ hint: union(7) }))).toEqual([
+      "fix hint example has 10 lines; at most 4",
+    ]);
+  });
 });
 
 describe("messageProblems", () => {

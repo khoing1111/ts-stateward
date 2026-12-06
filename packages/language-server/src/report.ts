@@ -53,7 +53,7 @@ export function fastPassLine(files: readonly string[], result: CheckResult): str
 export const LONG_STEP_MS = 300;
 
 /**
- * `longest step 2900 ms: errors/result-unchecked on src/a.tsx`: logged after a project check
+ * `longest step 2900 ms: errors/result-ignored on src/a.tsx`: logged after a project check
  * whose longest step kept edits waiting at least `LONG_STEP_MS`; undefined
  * otherwise. Paths are relative to `cwd`, with `/`.
  */

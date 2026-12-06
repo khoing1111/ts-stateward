@@ -648,28 +648,6 @@ function resultOfEntry(
   return { throws: toThrown(throws), rejects: toThrown(rejects) };
 }
 
-/**
- * Solves a closed set of functions on its own, without the project's memo: a package's functions
- * read from its source. Calls outside the set are unknown.
- */
-export function solveFunctions(
-  functions: ReadonlyMap<string, FunctionEntry>,
-  classes: ReadonlyMap<string, ClassFact>,
-): ReadonlyMap<string, Result> {
-  return propagate<FunctionEntry | undefined, Result>({
-    nodes: [...functions.keys()],
-    successors: (id) => {
-      const entry = functions.get(id);
-      return entry === undefined ? [] : calleesOf(entry.fact);
-    },
-    input: (id) => functions.get(id),
-    sameInput: (a, b) => a === b,
-    compute: (id, resultOf) => resultOfEntry(functions.get(id), classes, resultOf),
-    initial: NOTHING,
-    same: sameResult,
-  }).results;
-}
-
 function emptyFact(id: string): FunctionFact {
   return {
     id,

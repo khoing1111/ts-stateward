@@ -1,5 +1,76 @@
 # Changelog
 
+## 2.0.0
+
+- **New rule: [`react/convention/combine-states-to-eliminate-invalid-state`](docs/rules/react/convention/combine-states-to-eliminate-invalid-state.md)**
+  (a convention, off until `conventions: true` or its id under `rules`). It reads the `useState`
+  values of each function component, follows every handler, effect and render to the combinations
+  of values they can hold, and reports two states that should be one: one follows from the other
+  (`shown` is true exactly when `message` is not `null`: keep `message`, compute `shown`), states
+  never set at the same time (combine them into one state with a case each), and a write that
+  leaves a combination every other write keeps. Each claim is checked again against the table of
+  reachable combinations before it is reported. A state typed `unknown` takes its values from what
+  is written to it; `any` is not checked. On 10 open-source React projects it was never tuned on,
+  53 of its 67 claims (79%) were right and the other 14 harmless.
+  - `// stateward-check <rule>` above a component, with `components: "marked"`, limits it to the
+    components marked so; an ignore comment above a component covers the rule inside it.
+- **Findings JSON 1.2:** a finding may carry `evidence`, the data its claim rests on, so a script
+  or a reviewer can check it again without the rule. Readers of 1.1 ignore it.
+- **Removed: seven rules that were off by default, and `@stateward/plugin-node`.** Fewer than 86% of
+  their findings on real projects were right: `errors/result-unchecked` (0%, 0 of 5),
+  `errors/catch-hides-unexpected` (57%, 4 of 7), `nestjs/validator-type-mismatch` (67%, 10 of 15),
+  `typeorm/unstable-page-order` (27%, 4 of 15), `typeorm/where-condition-dropped` (40%, 2 of 5),
+  `node/abort-signal-not-passed` (20%, 2 of 10) and `node/external-data-not-validated` (60%,
+  9 of 15). The package `@stateward/plugin-node` is removed with them. Their ids are unknown rule
+  ids now (see [upgrading](docs/user/upgrading.md#to-20)).
+- **Removed: what 1.3 and earlier still read from older versions.** These are now errors or are
+  ignored (see [upgrading](docs/user/upgrading.md#to-20)):
+  - Old rule ids, from every renamed or removed rule. An old id in `rules`, `addons`, an
+    override, an ignore comment, `stateward.rollout.json` or the baseline is an unknown rule id:
+    no warning, no rewrite by `check --fix`, no notice from `explain`. `Plugin.renamed` and
+    `Plugin.removed` are gone from the plugin contract.
+  - The 1.1 guarantee marker form, `{ readonly __guarantee?: "owned" }`, and the lightbulb that
+    rewrote it. Only `"__guarantee:<name>"?: true` is read.
+  - The `returns` keys of 1.2 (`opens`, `closedBy`, `consequence`, `openState`, `held`) and the
+    `reads` fact, which loaded with a warning. They are unknown keys now.
+  - A baseline written before 1.2 (version 1 or entries marked `"legacy"`). `check` stops and says
+    to delete the file and run `stateward baseline` again.
+- **Large projects:**
+  - A check renews a project's type checker when the heap holds 70% of the process's heap limit,
+    the checker has added 15% of the limit since its first file, and it has checked at least 50 files (`slices: "auto"`), besides the groups the
+    memory plan asks for. The 1.3.1 estimate fell short on projects with dense types (a 3,962-file
+    zod and MUI project ran out of memory at 2,560 and 3,072 MB). The findings do not change.
+  - `slices` (`"auto"`, `"one"`, `{ files }`, `{ heapShare }`; `--slices`, `STATEWARD_SLICES`)
+    chooses when a checker is renewed; `restarts` (`--restarts`, `STATEWARD_RESTARTS`) sets how
+    many more processes a check that runs out of memory may start. Both, and the note below,
+    apply to every command that runs the check (`baseline`, `plan`, `next`, `coverage`, `deps`,
+    `guarantees`, a pack's reports), not to `check` only. Where the heap cannot be watched (not
+    Node, or no way to force a garbage collection) only the plan's slices apply.
+  - A check that runs out of memory starts again as long as each process saved more files than the
+    one before, up to 4 more (it was once), and ends when one saves none.
+  - When the memory limit is tight (the parsed code and one type checker need more than 70% of it),
+    `check` says so before it starts, with the numbers and a limit to raise it to, and in a
+    terminal outside CI (stdin, output and error output) asks whether to continue (`--yes` or
+    `STATEWARD_YES=1` skips the question). The note comes once per command, and a no stops it with
+    one short line.
+  - A check no longer runs out of memory listing the names below a library export whose type is a
+    deferred conditional or indexed-access type (found on outline's Sequelize models: one file ran
+    out of 8 GB in TypeScript's `getPropertiesOfType`; it now finishes in 96 s and 3.5 GB). The
+    members below such an export can no longer be named in `facts` lines: TypeScript derives their
+    names from the type's constraint, which is what ran out of memory. A `facts` key below one is
+    reported "not checked" and says why, not "has no function".
+  - A restarted process no longer prints again the notes and the memory plan printed before the check.
+  - A run that turns a rule on, or changes its options, with a warm cache now counts each file the
+    rule runs on toward renewing the checker; before, a file whose inputs had not changed counted
+    as taken from the cache, and the heap was not watched.
+  - `--verbose` prints a line each time the heap renews a checker; `--timing` says how many
+    checkers each project used, how many earlier processes ran out of memory with their time, and
+    that a rule's type time includes work the rules after it reuse.
+- A place stateward cannot follow under a stated `RequiredContext`, `SingleProvider` or `Stable` is
+  now "not checked", not an error, and the guarantee reads "not checked". Code shown to break a
+  guarantee is still an error.
+- A guarantee no longer reads "proven" when `react-context/provider-missing` is turned off for the file with the place not checked, and the rule's `ignore` option no longer skips a context stated `RequiredContext`.
+
 ## 1.3.1
 
 - **Large projects:**

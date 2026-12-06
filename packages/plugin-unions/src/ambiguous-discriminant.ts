@@ -92,8 +92,6 @@ It shows as info under \`recommended\` and as an error under \`strict\`.
 rules: { "unions/ambiguous-discriminant": "off" } // or "warning"
 rules: { "unions/ambiguous-discriminant": ["warning", { ignore: ["*Response"] }] } // open on purpose
 \`\`\`
-
-Before 1.2 this rule was \`unions/tag-does-not-discriminate\`; the old id still works, with a warning.
 `;
 
 type Base = "string" | "number";

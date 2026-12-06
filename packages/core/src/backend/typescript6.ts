@@ -45,6 +45,7 @@ import type {
   FixForm,
   FixVerdict,
   Literal,
+  ValueKind,
   NarrowedMembers,
   NarrowingTest,
   PackageFactsConfig,
@@ -199,9 +200,9 @@ export type ProjectUnit = {
    * program built on this one, which reuses every parsed and bound file. Fingerprints, reads and
    * fact checks are kept. Nothing changes when no question was asked since the last start. For a
    * check that bounds the checker's memory (`CheckerSlicing`): what the old checker computed can
-   * be collected.
+   * be collected. Returns whether a new checker was started.
    */
-  renewChecker(): void;
+  renewChecker(): boolean;
   /**
    * The comments of one of `files` that hold `stateward-ignore`, with the file's text: syntax
    * only, so it needs no type checker.
@@ -1370,7 +1371,7 @@ function isAnonymousObject(type: ts.Type): boolean {
 
 /** Which of TypeScript's own types `type` is, from its flags (`TypeQueries.builtinTypeOf`). */
 function builtinOf(type: ts.Type): BuiltinType | undefined {
-  if ((type.flags & ts.TypeFlags.Any) !== 0) return "any";
+  if ((type.flags & ts.TypeFlags.Any) !== 0) return isErrorTypeOf(type) ? "unresolved" : "any";
   if ((type.flags & ts.TypeFlags.Unknown) !== 0) return "unknown";
   if ((type.flags & ts.TypeFlags.Never) !== 0) return "never";
   if ((type.flags & ts.TypeFlags.Void) !== 0) return "void";
@@ -1447,9 +1448,7 @@ function mayBePromiseType(checker: ts.TypeChecker, type: ts.Type): boolean {
 
 const NULLISH = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
 
-/** The property a stated guarantee is written in by 1.1.0 (`__guarantee?: "owned"`). */
-const GUARANTEE_PROPERTY = "__guarantee";
-/** The prefix of the property each trait is written in from 1.2 (`"__guarantee:owned"?: true`). */
+/** The prefix of the property each trait is written in (`"__guarantee:owned"?: true`). */
 const GUARANTEE_PREFIX = "__guarantee:";
 
 /** Whether `file` declares a property named `marker` (`"__guarantee:opaque"?: …`) in a type or class. */
@@ -1471,15 +1470,15 @@ function declaresMarkerProperty(file: ts.SourceFile, marker: string): boolean {
   return found;
 }
 
-/** Whether a property name is a marker's: `"__guarantee:<name>"`, or the 1.1.0 `__guarantee`. */
+/** Whether a property name is a marker's: `"__guarantee:<name>"`. */
 function isMarkerName(name: ts.PropertyName): boolean {
   if (!(ts.isStringLiteral(name) || ts.isIdentifier(name))) return false;
-  return name.text === GUARANTEE_PROPERTY || name.text.startsWith(GUARANTEE_PREFIX);
+  return name.text.startsWith(GUARANTEE_PREFIX);
 }
 
 /** Whether `file` writes any marker property in a type or class (a quick text filter first). */
 function declaresAnyMarker(file: ts.SourceFile): boolean {
-  if (!file.text.includes(GUARANTEE_PROPERTY)) return false;
+  if (!file.text.includes(GUARANTEE_PREFIX)) return false;
   let found = false;
   const visit = (node: ts.Node): void => {
     if (found) return;
@@ -1678,7 +1677,7 @@ function declaresDisposeMember(file: ts.SourceFile): boolean {
 
 /**
  * The guarantee names of one type that is not a union: one per optional `"__guarantee:<name>"`
- * property, and the string literals of an optional `__guarantee` property (the 1.1.0 form).
+ * property.
  */
 function memberGuarantees(checker: ts.TypeChecker, type: ts.Type): readonly string[] {
   const names: string[] = [];
@@ -1687,20 +1686,6 @@ function memberGuarantees(checker: ts.TypeChecker, type: ts.Type): readonly stri
     if (!name.startsWith(GUARANTEE_PREFIX) || !(property.flags & ts.SymbolFlags.Optional)) continue;
     const trait = name.slice(GUARANTEE_PREFIX.length);
     if (trait !== "") names.push(trait);
-  }
-  return [...names, ...legacyGuarantees(checker, type)];
-}
-
-/** The names of the 1.1.0 form, `__guarantee?: "owned"`; none when it is required or not literals (a brand). */
-function legacyGuarantees(checker: ts.TypeChecker, type: ts.Type): readonly string[] {
-  const property = checker.getPropertyOfType(type, GUARANTEE_PROPERTY);
-  if (property === undefined || !(property.flags & ts.SymbolFlags.Optional)) return [];
-  const value = checker.getTypeOfSymbol(property);
-  const names: string[] = [];
-  for (const part of value.isUnion() ? value.types : [value]) {
-    if (part.flags & NULLISH) continue;
-    if (!part.isStringLiteral()) return [];
-    names.push(part.value);
   }
   return names;
 }
@@ -1717,10 +1702,7 @@ function isMarkerOnly(checker: ts.TypeChecker, type: ts.Type): boolean {
     properties.length > 0 &&
     properties.every((property) => {
       const name = property.getName();
-      return (
-        (name === GUARANTEE_PROPERTY || name.startsWith(GUARANTEE_PREFIX)) &&
-        (property.flags & ts.SymbolFlags.Optional) !== 0
-      );
+      return name.startsWith(GUARANTEE_PREFIX) && (property.flags & ts.SymbolFlags.Optional) !== 0;
     })
   );
 }
@@ -4885,8 +4867,9 @@ export function createTypeQueries(
     declarations.set(id, declaration);
     return { id, name: symbol.getName() };
   };
-  const refAnswer = (node: ts.Node): { readonly ref: SymbolRef | undefined } => {
-    const found = typeChecker().getSymbolAtLocation(node);
+  const refAnswer = (node: ts.Node): { readonly ref: SymbolRef | undefined } =>
+    refOfFound(typeChecker().getSymbolAtLocation(node));
+  const refOfFound = (found: ts.Symbol | undefined): { readonly ref: SymbolRef | undefined } => {
     if (found === undefined) return NO_REF;
     const symbol =
       found.flags & ts.SymbolFlags.Alias ? typeChecker().getAliasedSymbol(found) : found;
@@ -5039,6 +5022,13 @@ export function createTypeQueries(
         refsByNode.set(node, answer);
       }
       return answer.ref;
+    },
+    valueSymbolAt(node) {
+      const parent = node.parent;
+      if (ts.isShorthandPropertyAssignment(parent) && parent.name === node) {
+        return refOfFound(typeChecker().getShorthandAssignmentValueSymbol(parent)).ref;
+      }
+      return refAnswer(node).ref;
     },
     declarationOf(symbol) {
       const node = declarations.get(symbol.id);
@@ -5499,6 +5489,12 @@ export function createTypeQueries(
         typeChecker().getNonNullableType(typeChecker().getTypeAtLocation(to)),
       );
     },
+    isAssignableTo(from, to) {
+      const checker = typeChecker();
+      const source = checker.getTypeAtLocation(from);
+      if (source.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
+      return checker.isTypeAssignableTo(source, checker.getTypeAtLocation(to));
+    },
     valueAssignableTo(output, orUndefined, target) {
       const checker = typeChecker();
       const to = checker.getTypeAtLocation(target);
@@ -5611,6 +5607,58 @@ export function createTypeQueries(
     },
     arrayElementsOf(node) {
       return arrayElements(typeChecker().getTypeAtLocation(node));
+    },
+    valueKindsOf(node) {
+      const checker = typeChecker();
+      const found = checker.getTypeAtLocation(node);
+      const type = found.isTypeParameter() ? checker.getBaseConstraintOfType(found) : found;
+      if (type === undefined || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) {
+        return "unknown";
+      }
+      const kinds = new Map<string, ValueKind>();
+      // Each kind of many values with the members it stands for, as TypeScript prints them.
+      const texts = new Map<string, string[]>();
+      const add = (key: string, kind: ValueKind, member: ts.Type) => {
+        kinds.set(key, kind);
+        // Shown in hints: each inner union in one order, cut at the limit as other type texts.
+        const text = stableTypeText(checker, member);
+        const known = texts.get(key) ?? [];
+        if (!known.includes(text)) known.push(text);
+        texts.set(key, known);
+      };
+      for (const member of type.isUnion() ? type.types : [type]) {
+        if (member.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return "unknown";
+        const literal = literalOf(checker, member);
+        if (literal !== undefined) {
+          kinds.set(`literal ${literal.label}`, { kind: "literal", literal });
+        } else if (member.flags & ts.TypeFlags.StringLike) {
+          add("string", { kind: "string", text: "" }, member);
+        } else if (checker.isTupleType(member) && isTypeReference(member)) {
+          const target = member.target;
+          const required =
+            "minLength" in target && typeof target.minLength === "number" ? target.minLength : 0;
+          const known = kinds.get("array");
+          const canBeEmpty = required === 0 || (known?.kind === "array" && known.canBeEmpty);
+          add("array", { kind: "array", canBeEmpty, text: "" }, member);
+        } else if (["Array", "ReadonlyArray"].includes(platformNameOfType(member) ?? "")) {
+          add("array", { kind: "array", canBeEmpty: true, text: "" }, member);
+        } else {
+          add("other", { kind: "other", text: "" }, member);
+        }
+      }
+      for (const [key, kind] of kinds) {
+        // The union's members in one order, whatever the checker created first (SW5).
+        const members = [...(texts.get(key) ?? [])].sort();
+        // A function type in a union is written in parentheses.
+        const text = members
+          .map((member) => (members.length > 1 && member.includes("=>") ? `(${member})` : member))
+          .join(" | ");
+        if (kind.kind !== "literal") kinds.set(key, { ...kind, text });
+      }
+      // The order TypeScript keeps a union in depends on what it checked first.
+      return [...kinds.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([, kind]) => kind);
     },
     arrayCanBeEmpty(node) {
       const checker = typeChecker();
@@ -6243,7 +6291,7 @@ export function createBackend({
         program.getTypeChecker();
       },
       renewChecker: () => {
-        if (!asked) return;
+        if (!asked) return false;
         asked = false;
         // Served from the parsed files kept for this project (trusted, so nothing is read from
         // disk again): every file is the same object, so TypeScript reuses the whole structure
@@ -6258,12 +6306,13 @@ export function createBackend({
         // The next `open` builds on the newest program; the old one, and its checker, can go.
         const kept = previous.get(tsconfigPath);
         if (kept?.unit === unit) previous.set(tsconfigPath, { ...kept, program });
+        return true;
       },
       ignoreComments: (file) => {
         const sourceFile = program.getSourceFile(file);
         return sourceFile === undefined
           ? undefined
-          : { text: sourceFile.text, comments: markedComments(sourceFile, "stateward-ignore") };
+          : { text: sourceFile.text, comments: markedComments(sourceFile, "stateward-") };
       },
       tryEdits: (candidates) => tryEditsOn(program, plainHost, candidates),
     };
@@ -6317,7 +6366,7 @@ export function createBackend({
         real().bind();
       },
       renewChecker: () => {
-        built?.renewChecker();
+        return built?.renewChecker() ?? false;
       },
       ignoreComments: (file) => real().ignoreComments(file),
       tryEdits: (candidates) => real().tryEdits(candidates),
@@ -6544,10 +6593,29 @@ function createFactNames(
   const resolved = (symbol: ts.Symbol): ts.Symbol =>
     symbol.flags & ts.SymbolFlags.Alias ? checker().getAliasedSymbol(symbol) : symbol;
 
+  /**
+   * Whether TypeScript has not resolved a type: a conditional or indexed-access type, or a union or
+   * intersection with one. Its properties and signatures are derived from the type's constraint,
+   * which on a large library's types (a model class whose attributes are indexed through its
+   * generics) took minutes and gigabytes for one list, so none is asked of it.
+   */
+  const isDeferred = (type: ts.Type): boolean =>
+    (type.flags & (ts.TypeFlags.Conditional | ts.TypeFlags.IndexedAccess)) !== 0 ||
+    (type.isUnionOrIntersection() && type.types.some(isDeferred));
+
+  /** The symbols whose type is deferred, found when their names were listed (`childrenOf`). */
+  const deferredSymbols = new Set<ts.Symbol>();
+
   /** Whether a value can be called: a function, a class, or a value whose type has a signature. */
-  const isCallable = (symbol: ts.Symbol): boolean =>
-    (symbol.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Class)) !== 0 ||
-    checker().getTypeOfSymbol(symbol).getCallSignatures().length > 0;
+  const isCallable = (symbol: ts.Symbol): boolean => {
+    if ((symbol.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Class)) !== 0) return true;
+    const type = checker().getTypeOfSymbol(symbol);
+    if (isDeferred(type)) {
+      deferredSymbols.add(symbol);
+      return false;
+    }
+    return type.getCallSignatures().length > 0;
+  };
 
   /** The modules `declare module "x"` declares, by the name it is written with. */
   const ambientModules = (): ReadonlyMap<string, ts.Symbol> => {
@@ -6625,6 +6693,17 @@ function createFactNames(
   };
 
   /**
+   * The properties a type has by its own declaration; none for a deferred type (`isDeferred`), and
+   * `owner` is then remembered as one whose names cannot be listed, so a `facts` key below it is
+   * reported "not checked" and not as a name the module lacks.
+   */
+  const ownProperties = (owner: ts.Symbol, type: ts.Type): readonly ts.Symbol[] => {
+    if (!isDeferred(type)) return type.getProperties();
+    deferredSymbols.add(owner);
+    return [];
+  };
+
+  /**
    * The names one step below a symbol: a module's exports (with what its `export =` gives), a
    * class's or interface's members, and the properties of a value's type (`const path:
    * PlatformPath` gives `join`).
@@ -6655,7 +6734,7 @@ function createFactNames(
       }
     }
     if (flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias)) {
-      for (const one of checker().getDeclaredTypeOfSymbol(target).getProperties()) {
+      for (const one of ownProperties(target, checker().getDeclaredTypeOfSymbol(target))) {
         add(one.getName(), one);
       }
     }
@@ -6667,7 +6746,7 @@ function createFactNames(
         ts.SymbolFlags.Function |
         ts.SymbolFlags.Class)
     ) {
-      for (const one of checker().getTypeOfSymbol(target).getProperties()) {
+      for (const one of ownProperties(target, checker().getTypeOfSymbol(target))) {
         add(one.getName(), one);
       }
     }
@@ -6779,19 +6858,31 @@ function createFactNames(
       // properties (with the inherited ones its type has), or the module's exports and theirs.
       const path = grain.kind === "function" ? name : grain.kind === "class" ? grain.owner : "";
       let current: readonly ts.Symbol[] = moduleSymbols;
-      for (const part of path === "" ? [] : path.split(".")) {
+      const parts = path === "" ? [] : path.split(".");
+      let deferredAt: string | undefined;
+      for (const [at, part] of parts.entries()) {
         const next = [...new Set(current.flatMap((one) => childrenOf(one).get(part) ?? []))];
+        if (next.length === 0 && current.some((one) => deferredSymbols.has(resolved(one)))) {
+          deferredAt = parts.slice(0, at).join(".");
+        }
         current = next;
         if (next.length === 0) break;
       }
+      // A class key (`Holder.value.*`) whose owner's members cannot be listed.
+      if (deferredAt === undefined && current.length > 0 && grain.kind === "class") {
+        for (const one of current) childrenOf(one);
+        if (current.every((one) => deferredSymbols.has(resolved(one)))) deferredAt = path;
+      }
       found =
-        current.length === 0
-          ? { kind: "no-name" }
-          : grain.kind === "function"
-            ? { kind: "found", declarations: declarationsOf(current), throughReceiver: new Map() }
-            : grain.kind === "class"
-              ? classTarget(current)
-              : packageTarget(moduleSymbols);
+        deferredAt !== undefined
+          ? { kind: "deferred", at: deferredAt === "" ? module : deferredAt }
+          : current.length === 0
+            ? { kind: "no-name" }
+            : grain.kind === "function"
+              ? { kind: "found", declarations: declarationsOf(current), throughReceiver: new Map() }
+              : grain.kind === "class"
+                ? classTarget(current)
+                : packageTarget(moduleSymbols);
     }
     targets.set(key, found);
     return found;

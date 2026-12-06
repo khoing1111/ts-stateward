@@ -2,9 +2,10 @@
 
 A guarantee, or trait, is a property of the code that the code states, such as "this context
 always has a Provider above it" or "only this module changes this value". stateward then
-proves it on every use. A use it cannot prove is an error with the path to it, or a place "not checked"
-that says what it could not follow; a guarantee reads "proven" only when no finding stands against
-it before ignore comments and settings are applied.
+proves it on every use. A use shown to break it is an error with the path to it; a place stateward
+cannot follow is "not checked", with what it is, never an error and never proven. A guarantee reads
+"proven" only when no finding stands against it before ignore comments and settings are applied,
+and "not checked" while such a place is left.
 Without the statement, stateward infers the property from patterns in the code, which can be wrong
 in both directions.
 
@@ -37,9 +38,8 @@ export type Owned<T = unknown> = T & { readonly "__guarantee:owned"?: true };
   the type is declared.
 - **A quick fix states it** on the finding that suggests it, offered only when the result
   compiles. `check --fix` never applies it: stating a trait is the developer's decision.
-- **stateward 1.1's form** (`{ readonly __guarantee?: "owned" }`) is still read. Two traits in that
-  form cannot combine (their intersection is `never`), so the lightbulb on such a marker offers
-  "Rewrite the guarantee markers to the 1.2 form" for the whole file.
+- **stateward 1.1's form** (`{ readonly __guarantee?: "owned" }`) is no longer read: it states
+  nothing. Write one property per trait, as above.
 
 ## The catalog
 
@@ -58,7 +58,7 @@ export type Owned<T = unknown> = T & { readonly "__guarantee:owned"?: true };
 | [initial](#jsdoc-tags-neverrejects-throws-initial-final) | the reducer starts only in the states listed | `@initial "idle"` | `reducers/reducer-not-readable` |
 | [final](#jsdoc-tags-neverrejects-throws-initial-final) | no reducer leaves the states listed | `@final "paid"` | `reducers/state-cannot-leave` |
 | [current user type](#nestjs-current-user-type-the-user-parameter-has-the-strategys-type) | a current-user parameter has the type its strategy returns | the Passport strategy's `validate()` return type | `nestjs/input-type-mismatch` |
-| [guard sets user](#nestjs-guard-sets-user-a-guard-lets-a-request-through-only-after-setting-the-user) | the guard lets a request through only after setting `request.user` | a project type with `__authenticates` | `nestjs/unauthenticated-route` |
+| [guard sets user](#nestjs-guard-sets-user-a-guard-lets-a-request-through-only-after-setting-the-user) | the guard lets a request through only after setting `request.user` | a project type with `__authenticates` | `nestjs/convention/unauthenticated-route` |
 | [typed config](#nestjs-typed-config-every-config-read-matches-the-validated-type) | every `ConfigService` read matches the validated type | `ConfigModule.forRoot({ validate })` with a declared return type | `nestjs/config-type-mismatch` |
 | [singleton](#nestjs-singleton-a-provider-stays-one-instance) | Nest builds the provider once, at startup | `Scope.DEFAULT`, and the classes Nest needs as singletons | `nestjs/singleton-becomes-request-scoped` |
 | [NestJS invariants](#nestjs-invariants-handlers-and-routes) | handlers receive what their types say; every route runs a guard the project states as authenticating, or is public | nothing for the first; `__authenticates` or `authenticates: true` for the second | `nestjs/input-type-mismatch`, `nestjs/convention/unauthenticated-route` |
@@ -78,11 +78,12 @@ rewrites the declaration. Every component that reads the context (`useContext`, 
 `<ThemeContext.Consumer>`) must then be rendered under its Provider. A place stateward cannot
 follow (a component picked at run time, a class component, JSX passed to a function, an app with
 no entry point it can find, a component given to a slot its component hands on instead of
-rendering, as `<Wrap><Reader/></Wrap>` with `wrap(children)`: "`Reader` is rendered through
-`wrap(…)`, which cannot be followed") is an error that says what makes it provable:
+rendering, as `<Wrap><Reader/></Wrap>` with `wrap(children)`, or a reader no entry point renders)
+is "not checked" for the context, with what makes it provable; the guarantee then reads "not
+checked", and `stateward guarantees` exits 0. A missing Provider is an error.
 
 ```text
-error[react-context/provider-missing]: `ThemeContext` (stated required) is not proven: the component behind `<Picked>` cannot be followed
+info[react-context/provider-missing]: not checked: the component behind `<Picked>`, for `ThemeContext` (stated required): it is chosen at run time
   --> src/settings.tsx:15:10
    |
 15 |   return <Picked />;
@@ -90,11 +91,10 @@ error[react-context/provider-missing]: `ThemeContext` (stated required) is not p
    = fix: one of
        - render the component directly; constant maps are checked by the dynamic-components add-on
        - or pass the value to the component as a prop instead of through the context
-   = note: src/settings.tsx:18: `<App>` is rendered
-   = note: src/settings.tsx:21: `<Settings>` is rendered
-   = note: src/settings.tsx:5: `ThemeContext` is stated required: every reader must be proven under its Provider
    = docs: stateward explain react-context/provider-missing
 ```
+
+`stateward check` counts such places in its last line, and `--verbose` lists each one as above.
 
 Every reference to the context is read, or listed as "not checked" at its place: a reader
 (`useContext(ThemeContext)`, `use(ThemeContext)`, `<ThemeContext.Consumer>`, a hook of the project
@@ -105,7 +105,7 @@ are "not checked: `C = ThemeContext` gives the context another name, which state
 follow: use the context by its own name", and the guarantee reads "not checked", never "proven" or "unused". A `const` name for its
 Provider (`const P = ThemeContext.Provider`) is read as the Provider; a `let` one that the file
 assigns again (`P = OtherContext.Provider`) is a tag the proof cannot follow, so the readers under
-it are not proven (an error).
+it are "not checked".
 
 Once every reader is proven, the hook's run-time check is reported as an info with the fix **Remove
 the run-time check in useTheme**. `react-context/fake-default-value` allows the one cast in
@@ -136,7 +136,8 @@ written in a callback of its component (`useMemo(() => <StoreContext.Provider>�
 variable (`const inner = <StoreContext.Provider>…</StoreContext.Provider>`). A second Provider
 may be there, so each place is listed as "not checked: `wrap(children)` in `<Wrap>` cannot be
 followed", and the guarantee reads "not checked" (exit 0) while one is left: the developer keeps the
-say. A nested Provider the proof does see is an error. A slot that is only looked at
+say. The same for a Provider outside any component (in a plain function). A nested Provider the
+proof does see is an error. A slot that is only looked at
 (`children ? … : …`, `children.length`) is not a place.
 
 Every reference to the context is read, or listed as "not checked" at its place. A Provider the
@@ -170,8 +171,7 @@ the arguments of a call that makes a `const` it reads. Each read is:
   in this file, not exported, used only through its properties and never assigned there. A holder
   another file declares, a class instance (`store.actions`, which its own methods may write), or a
   holder used whole (`const h = holder`, `Object.assign(holder, …)`) is not checked;
-- a value that can change (state, a prop, the result of a hook of the project, a module `let`
-  that is assigned again, a property of a module `const` that its file assigns: `holder.current`
+- a value that can change (state, a prop, a module `let` that is assigned again, a property of a module `const` that its file assigns: `holder.current`
   with `holder.current = …`) that the dependency list names: the value changes, so it is not stable
   (the existing error);
 - a value that can change that the list leaves out: "not proven: `helper` reads `onSave`, which
@@ -179,7 +179,9 @@ the arguments of a call that makes a `const` it reads. Each read is:
 
 The fix line offers a `useMemo` only when what the value reads never changes. Everything else is
 **not checked**, and `stateward guarantees` says so instead of "proven" (it exits 0): the result
-of a function stateward cannot read (`const actions = makeActions()`), a dependency list that is
+of a function stateward cannot read (`const actions = makeActions()`), the result of a hook of the
+project (`value={useActions()}`) or of a package's hook whose documentation does not say it keeps
+its identity, a dependency list that is
 not an array written in place, a callback that is neither written in place nor a function of the
 component, a `value` given through a spread of props, and a Provider outside a component. A
 function from another module reads nothing of the component.
@@ -731,8 +733,7 @@ The NestJS pack states two guarantees itself; `stateward guarantees` lists them 
 - **Handler parameters get their declared types,** as `nestjs/input-type-mismatch` checks
   them (pipes, conversions, the current user), for routes whose pipes stateward reads: each of
   its findings breaks it, and a place it cannot read is not checked. What a DTO's validators
-  accept is outside it: `validator-type-mismatch` and the other validator rules report that, and
-  their findings do not count here.
+  accept is outside it, and no rule checks it.
 - **Every route runs a guard the project states as authenticating, or is marked public,** for
   routes declared in the project's source: every finding of
   `nestjs/convention/unauthenticated-route` about a route breaks it. A guard counts only when the

@@ -324,7 +324,7 @@ export function checkNested(
     }
   }
   // What no entry reaches still has the Providers nested in its own JSX; one outside any
-  // component cannot be followed, and the trait is stated, so it is an error that says so.
+  // component cannot be followed, so it is not checked (0036): the guarantee lists it.
   for (const [owner, list] of byOwner) {
     if (owner === null) continue;
     for (const provider of list) {
@@ -334,12 +334,12 @@ export function checkNested(
         const single = singles.get(provider.context);
         if (single === undefined) continue;
         reported.add(keyOf(provider.loc));
-        ctx.report({
-          ...message.notFollowed(provider.name, single.name),
-          against: true,
-          location: provider.loc,
-          related: [toRelated(single.loc, message.notes.stated(single.name))],
-        });
+        reportEscape(
+          single,
+          provider.loc,
+          message.providerOutsideComponent(provider.name, single.name),
+          keyOf(provider.loc),
+        );
       }
     }
   }

@@ -49,7 +49,7 @@ export const RULES = {
           kind: "strings",
           default: [],
           description:
-            "Required contexts (names or globs) whose missing Provider is not reported, such as one a framework provides above every page.",
+            "Contexts (names or globs) whose missing Provider is not reported, such as one a framework provides above every page. It never applies to a context stated `RequiredContext`: that guarantee is proven only when every reader has its Provider.",
         },
         lazyFunctions: {
           kind: "strings",

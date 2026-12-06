@@ -98,7 +98,7 @@ It reports one finding per DTO class, at the class, with the properties listed.
 
 ## What it does not catch
 
-- `null` that reaches the handler in other ways: `@Allow()`, a property with no validator under no `whitelist` (`nestjs/validator-type-mismatch` reports those);
+- `null` that reaches the handler in other ways: `@Allow()`, a property with no validator under no `whitelist`: not checked;
 - DTOs read through a custom pipe;
 - how the eslint plugin `@darraghor/eslint-plugin-nestjs-typed` overlaps: its `all-properties-have-explicit-defined` checks `@IsOptional()` against `?`, not `null`.
 

@@ -3662,7 +3662,64 @@
       "ownedDeclared": [],
       "ownerWrites": []
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/alias.ts#22",
+        "start": 22,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/alias.ts#64",
+        "start": 64,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/alias.ts#145",
+        "start": 145,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/alias.ts#192",
+        "start": 192,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/alias.ts#280",
+        "start": 280,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/alias.ts#344",
+        "start": 344,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/alias.ts#366",
+        "start": 366,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/alias.ts#438",
+        "start": 438,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/apply.ts": {
     "summary": {
@@ -3771,7 +3828,43 @@
       "ownedDeclared": [],
       "ownerWrites": []
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/cast.ts#9",
+        "start": 9,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/cast.ts#51",
+        "start": 51,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/cast.ts#151",
+        "start": 151,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/cast.ts#186",
+        "start": 186,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/cast.ts#246",
+        "start": 246,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/direct.ts": {
     "summary": {
@@ -3808,7 +3901,22 @@
       "ownedDeclared": [],
       "ownerWrites": []
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/direct.ts#9",
+        "start": 9,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/direct.ts#78",
+        "start": 78,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/guarantees.ts": {
     "summary": null,
@@ -3816,7 +3924,29 @@
   },
   "state-written-outside-owner/owned/index.ts": {
     "summary": null,
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/index.ts#9",
+        "start": 9,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/index.ts#21",
+        "start": 21,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/index.ts#66",
+        "start": 66,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/methods.ts": {
     "summary": {
@@ -3975,7 +4105,64 @@
       "ownedDeclared": [],
       "ownerWrites": []
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/methods.ts#9",
+        "start": 9,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/methods.ts#51",
+        "start": 51,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/methods.ts#152",
+        "start": 152,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/methods.ts#179",
+        "start": 179,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/methods.ts#217",
+        "start": 217,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/methods.ts#254",
+        "start": 254,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/methods.ts#278",
+        "start": 278,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/methods.ts#303",
+        "start": 303,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/mine.ts": {
     "summary": {
@@ -4043,7 +4230,15 @@
       "ownedDeclared": [],
       "ownerWrites": []
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/param.ts#113",
+        "start": 113,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/passes.ts": {
     "summary": {
@@ -4102,9 +4297,41 @@
       ],
       "ownerFns": [],
       "ownedDeclared": [],
-      "ownerWrites": []
+      "ownerWrites": [],
+      "handed": [
+        {
+          "ref": "<fixtures>/state-written-outside-owner/owned/passes.ts#193",
+          "trait": "owned",
+          "callee": "apply.ts#apply",
+          "index": 0,
+          "name": "settings"
+        }
+      ]
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/passes.ts#9",
+        "start": 9,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/passes.ts#193",
+        "start": 193,
+        "outcome": {
+          "kind": "handed-on",
+          "to": "`apply(…)`"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/passes.ts#223",
+        "start": 223,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/reader.ts": {
     "summary": {
@@ -4153,9 +4380,111 @@
       ],
       "ownerFns": [],
       "ownedDeclared": [],
-      "ownerWrites": []
+      "ownerWrites": [],
+      "handed": [
+        {
+          "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#616",
+          "trait": "owned",
+          "callee": "reader.ts#show",
+          "index": 0,
+          "name": "settings"
+        }
+      ]
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#9",
+        "start": 9,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#63",
+        "start": 63,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#111",
+        "start": 111,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#433",
+        "start": 433,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#501",
+        "start": 501,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#549",
+        "start": 549,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#616",
+        "start": 616,
+        "outcome": {
+          "kind": "handed-on",
+          "to": "`show(…)`"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#645",
+        "start": 645,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#676",
+        "start": 676,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#703",
+        "start": 703,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#725",
+        "start": 725,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#759",
+        "start": 759,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reader.ts#790",
+        "start": 790,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/reexport.ts": {
     "summary": {
@@ -4216,7 +4545,29 @@
       "ownedDeclared": [],
       "ownerWrites": []
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reexport.ts#9",
+        "start": 9,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reexport.ts#115",
+        "start": 115,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/reexport.ts#147",
+        "start": 147,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/settings.ts": {
     "summary": {
@@ -4308,9 +4659,56 @@
           "end": 430,
           "fn": "setFontSize"
         }
+      ],
+      "handed": [
+        {
+          "ref": "<fixtures>/state-written-outside-owner/owned/settings.ts#541",
+          "trait": "owned",
+          "callee": "apply.ts#apply",
+          "index": 0,
+          "name": "settings"
+        }
       ]
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/settings.ts#305",
+        "start": 305,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/settings.ts#384",
+        "start": 384,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/settings.ts#412",
+        "start": 412,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/settings.ts#485",
+        "start": 485,
+        "outcome": {
+          "kind": "unchecked",
+          "reason": "`return settings;` returns `settings` from `getSettings`: what its callers do with it is not followed: pass a copy, or make the change in its owner"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/settings.ts#541",
+        "start": 541,
+        "outcome": {
+          "kind": "handed-on",
+          "to": "`apply(…)`"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned/store.ts": {
     "summary": {
@@ -4418,7 +4816,36 @@
         }
       ]
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/store.ts#152",
+        "start": 152,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/store.ts#179",
+        "start": 179,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/store.ts#276",
+        "start": 276,
+        "outcome": {
+          "kind": "decided"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned/store.ts#400",
+        "start": 400,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned-other-prop/guarantees.ts": {
     "summary": null,
@@ -4459,7 +4886,22 @@
       "ownedDeclared": [],
       "ownerWrites": []
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned-other-prop/other.ts#9",
+        "start": 9,
+        "outcome": {
+          "kind": "irrelevant"
+        }
+      },
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned-other-prop/other.ts#78",
+        "start": 78,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owned-other-prop/session.ts": {
     "summary": {
@@ -4500,7 +4942,15 @@
         }
       ]
     },
-    "marks": []
+    "marks": [
+      {
+        "ref": "<fixtures>/state-written-outside-owner/owned-other-prop/session.ts#181",
+        "start": 181,
+        "outcome": {
+          "kind": "decided"
+        }
+      }
+    ]
   },
   "state-written-outside-owner/owners/other.ts": {
     "summary": {

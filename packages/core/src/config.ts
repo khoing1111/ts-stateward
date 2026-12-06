@@ -36,16 +36,9 @@ import type {
 } from "./types.js";
 import { ANALYSIS_NAME, readTarget, readsProblem, unpublishedRead } from "./analyses.js";
 import { PLACEHOLDER_CLASS, WILDCARD, factGrainOf } from "./package-facts.js";
-import {
-  movedNotice,
-  removedNotice,
-  removedOf,
-  renameNotice,
-  renamedRule,
-  renamesOf,
-} from "./renamed.js";
-import type { Renames } from "./renamed.js";
-import { addonNames, groupIds, ruleIds } from "./severity.js";
+import { addonNames, groupIds } from "./severity.js";
+import { MAX_RESTARTS, filesSetting, heapSetting, isRestarts } from "./checker-strategy.js";
+import type { CheckerSetting } from "./checker-strategy.js";
 import { PRESETS, RULE_TIERS, orList } from "./vocabulary.js";
 import { defaultOptions, optionProblem, parseRuleOptions } from "./options.js";
 import { offByDefaultNotice } from "./off-by-default.js";
@@ -101,6 +94,8 @@ const CONFIG_KEYS: readonly string[] = [
   "ignores",
   "unknowns",
   "maxMemory",
+  "slices",
+  "restarts",
 ];
 const UNKNOWNS: readonly UnknownsSetting[] = ["info", "warning", "off"];
 const OVERRIDE_KEYS: readonly string[] = ["files", "rules", "groups", "preset", "addons"];
@@ -713,8 +708,6 @@ function parsePlugin(value: unknown, index: number, errors: string[]): Plugin | 
     reports,
     analyses,
     defaultExclude,
-    renamed,
-    removed,
   } = value;
   if (typeof name !== "string" || name === "" || name.includes("/")) {
     errors.push(`plugins[${String(index)}].name must be a non-empty string without "/"`);
@@ -759,12 +752,6 @@ function parsePlugin(value: unknown, index: number, errors: string[]): Plugin | 
     errors.push(`${where}: defaultExclude must be an array of globs`);
     return undefined;
   }
-  const parsedRenamed = renamed === undefined ? undefined : parseRenamed(renamed, where, errors);
-  if (parsedRenamed === null) return undefined;
-  if (removed !== undefined && !(isStringArray(removed) && removed.every(isRuleId))) {
-    errors.push(`${where}: removed must be a list of rule ids ("<plugin>/<rule>")`);
-    return undefined;
-  }
   const parsed: Plugin = {
     name,
     description,
@@ -774,47 +761,10 @@ function parsePlugin(value: unknown, index: number, errors: string[]): Plugin | 
     ...(parsedReports === undefined ? {} : { reports: parsedReports }),
     ...(parsedAnalyses === undefined ? {} : { analyses: parsedAnalyses }),
     ...(defaultExclude === undefined ? {} : { defaultExclude }),
-    ...(parsedRenamed === undefined ? {} : { renamed: parsedRenamed }),
-    ...(removed === undefined ? {} : { removed }),
   };
   if (editor === undefined) return parsed;
   const parsedEditor = parseEditor(editor, where, errors);
   return parsedEditor === undefined ? undefined : { ...parsed, editor: parsedEditor };
-}
-
-/**
- * A plugin's renamed rule ids (`Plugin.renamed`): each old rule id to the id the rule has now,
- * both `"<plugin>/<rule>"`; null when one is malformed.
- */
-function parseRenamed(
-  value: unknown,
-  where: string,
-  errors: string[],
-): Readonly<Record<string, string>> | null {
-  if (!isRecord(value)) {
-    errors.push(`${where}: renamed must be an object of old rule ids to new rule ids`);
-    return null;
-  }
-  const parsed: Record<string, string> = {};
-  for (const [before, now] of Object.entries(value)) {
-    if (!isRuleId(before) || typeof now !== "string" || !isRuleId(now)) {
-      errors.push(
-        `${where}: renamed "${before}" must map a rule id to a rule id ("<plugin>/<rule>")`,
-      );
-      return null;
-    }
-    parsed[before] = now;
-  }
-  return parsed;
-}
-
-/** `"<plugin>/<rule>"`, or `"<plugin>/convention/<rule>"` for a rule of a team convention. */
-function isRuleId(value: string): boolean {
-  const parts = value.split("/");
-  return (
-    (parts.length === 2 || (parts.length === 3 && parts[1] === "convention")) &&
-    parts.every((part) => part !== "")
-  );
 }
 
 /** The test patterns the packs add to the default `exclude` (`Plugin.defaultExclude`), in order. */
@@ -1085,67 +1035,29 @@ const FACT_KINDS: readonly string[] = [
   "cleanup",
   "catches",
   "authenticates",
-  "external",
   "extends",
   "inheritedFacts",
 ];
-
-/**
- * Fact kinds stateward no longer reads: a line that still has one loads, with one warning that it
- * has no effect. `reads` said what a package's guard reads; a guard from a package is now left out
- * of `nestjs/guard-ignores-class-decorator` (R132).
- */
-const REMOVED_KINDS: Readonly<Record<string, string>> = {
-  reads: "a guard from a package is not checked, so what it reads is not needed",
-};
 
 const RETURNS_SHAPE = '"release" (call the returned function) or { release: "<method>" }';
 
 const METHOD_NAME = /^[A-Za-z_$][\w$]*$/;
 
-/**
- * The keys a `returns` fact took until R132 (a second obligation on the value: `opens`,
- * `closedBy`, `consequence`, `openState`, and what it `held`). The rule that read them is gone:
- * a line that still has one loads, and a warning says to delete it.
- */
-const REMOVED_RETURNS_KEYS: readonly string[] = [
-  "opens",
-  "closedBy",
-  "consequence",
-  "openState",
-  "held",
-];
-
 /** `returns: "release"` or `returns: { release: "unsubscribe" }`. */
-function parseReturns(
-  value: unknown,
-  where: string,
-  errors: string[],
-  warnings: Set<string> | undefined,
-): ReleaseFact | undefined {
+function parseReturns(value: unknown, where: string, errors: string[]): ReleaseFact | undefined {
   if (value === "release") return value;
   if (isRecord(value)) {
     const keys = Object.keys(value);
     const method = value.release;
-    const removed = keys.filter((key) => REMOVED_RETURNS_KEYS.includes(key));
-    const known = keys.every((key) => key === "release" || removed.includes(key));
-    if (known && typeof method === "string") {
+    if (keys.every((key) => key === "release") && typeof method === "string") {
       if (!METHOD_NAME.test(method)) {
         errors.push(`${where}.returns.release must be a method name, such as "unsubscribe"`);
         return undefined;
       }
-      if (removed.length > 0) {
-        const names = removed.map((key) => `\`${key}\``).join(", ");
-        warnings?.add(
-          `${names} ${removed.length === 1 ? "was" : "were"} removed from stateward and ${removed.length === 1 ? "has" : "have"} no effect; delete ${removed.length === 1 ? "it" : "them"} from ${where}.returns`,
-        );
-      }
       return { release: method };
     }
   }
-  // `returns: "external"` states a value from outside the program, which is its own fact.
-  const external = value === "external" ? "; did you mean `external: true`?" : "";
-  errors.push(`${where}.returns must be ${RETURNS_SHAPE}${external}`);
+  errors.push(`${where}.returns must be ${RETURNS_SHAPE}`);
   return undefined;
 }
 
@@ -1223,15 +1135,11 @@ function parseFacts(
         cleanup?: { readonly argument: number };
         catches?: readonly string[];
         authenticates?: boolean;
-        external?: true;
         extends?: string;
         inheritedFacts?: false;
       } = {};
       for (const [kind, list] of Object.entries(entry)) {
-        const removed = REMOVED_KINDS[kind];
-        if (removed !== undefined) {
-          warnings?.add(`${where}.${kind} was removed and has no effect: ${removed}`);
-        } else if (!FACT_KINDS.includes(kind)) {
+        if (!FACT_KINDS.includes(kind)) {
           errors.push(`${where}: unknown fact "${kind}"; facts are ${orList(FACT_KINDS)}`);
         } else if (kind === "neverRejects") {
           if (list === true) one.neverRejects = true;
@@ -1251,12 +1159,6 @@ function parseFacts(
               `${where}.cleanup must be { argument: <index> }: the argument whose function returns the cleanup`,
             );
           }
-        } else if (kind === "external") {
-          if (list === true) one.external = true;
-          else
-            errors.push(
-              `${where}.external must be true (leave it out for a value the program creates)`,
-            );
         } else if (kind === "inheritedFacts") {
           if (list === false) one.inheritedFacts = false;
           else {
@@ -1287,7 +1189,7 @@ function parseFacts(
             );
           }
         } else if (kind === "returns") {
-          const returns = parseReturns(list, where, errors, warnings);
+          const returns = parseReturns(list, where, errors);
           if (returns !== undefined) one.returns = returns;
         } else if (!isStringArray(list)) {
           errors.push(`${where}.${kind} must be an array of class names`);
@@ -1331,6 +1233,43 @@ function parseMaxMemory(value: unknown, errors: string[]): number | undefined {
   if (value === undefined || isMaxMemory(value)) return value;
   errors.push(
     `maxMemory must be a whole number of MB, at least ${String(MIN_MAX_MEMORY)} (like 6144), got ${describeValue(value)}`,
+  );
+  return undefined;
+}
+
+function parseSlices(value: unknown, errors: string[]): CheckerSetting | undefined {
+  if (value === undefined || value === "auto" || value === "one") return value;
+  const unmatched = (): void => {
+    errors.push(
+      `slices must be "auto", "one", { files: <n> } or { heapShare: <share> }, got ${describeValue(value)}`,
+    );
+  };
+  if (!isRecord(value)) {
+    unmatched();
+    return undefined;
+  }
+  const keys = Object.keys(value);
+  const [key] = keys;
+  const given = key === undefined ? undefined : value[key];
+  if (keys.length !== 1 || (key !== "files" && key !== "heapShare") || typeof given !== "number") {
+    unmatched();
+    return undefined;
+  }
+  const checked =
+    key === "files"
+      ? filesSetting(given, "slices.files", "{ files: 500 }", String(given))
+      : heapSetting(given, "slices.heapShare", "{ heapShare: 0.7 }", String(given));
+  if (!checked.ok) {
+    errors.push(checked.error);
+    return undefined;
+  }
+  return checked.value;
+}
+
+function parseRestarts(value: unknown, errors: string[]): number | undefined {
+  if (value === undefined || isRestarts(value)) return value;
+  errors.push(
+    `restarts must be a whole number from 0 to ${String(MAX_RESTARTS)}, got ${describeValue(value)}`,
   );
   return undefined;
 }
@@ -1636,6 +1575,8 @@ function mergeChain(
     "rollout",
     "unknowns",
     "maxMemory",
+    "slices",
+    "restarts",
   ]) {
     const value = lastOf(chain, key);
     if (value !== undefined) merged[key] = value;
@@ -1672,95 +1613,6 @@ function mergeChain(
   return merged;
 }
 
-/** The ids a config may still name though they changed: renamed, and removed (`renamed.ts`). */
-type Changed = { renames: Renames; removed: ReadonlySet<string>; current: ReadonlySet<string> };
-
-/**
- * An object keyed by rule ids with each renamed id written as it is now (`renamed.ts`), unless a
- * loaded plugin still has the old id; an entry under the new id wins over the old one. An entry
- * whose rule moved to a pack no loaded plugin is, or whose rule a release removed, is dropped.
- * `notices` gets one line per old or removed id found.
- */
-function migratedRuleKeys(
-  value: unknown,
-  { renames, removed, current }: Changed,
-  notices: Set<string>,
-  where: (id: string) => string,
-): unknown {
-  if (!isRecord(value)) return value;
-  const renamed: Record<string, unknown> = {};
-  for (const [id, entry] of Object.entries(value)) {
-    if (!current.has(id) && removed.has(id)) {
-      notices.add(removedNotice(id, where(id)));
-      continue;
-    }
-    const now = current.has(id) ? undefined : renamedRule(renames, id);
-    if (now === undefined) {
-      renamed[id] = entry;
-      continue;
-    }
-    if (!current.has(now)) {
-      // The rule moved to a pack this config does not load: the entry applies to nothing.
-      notices.add(movedNotice(id, now, where(id)));
-      continue;
-    }
-    notices.add(renameNotice(id, now, where(id)));
-    if (!(now in value)) renamed[now] = entry;
-  }
-  return renamed;
-}
-
-/** A list of add-ons without the ones a release removed, with a notice for each; others as given. */
-function withoutRemoved(
-  value: unknown,
-  { removed }: Changed,
-  notices: Set<string>,
-  where: (id: string) => string,
-): unknown {
-  if (!isStringArray(value)) return value;
-  return value.filter((id) => {
-    if (!removed.has(id)) return true;
-    notices.add(removedNotice(id, where(id)));
-    return false;
-  });
-}
-
-/**
- * The config with renamed rule ids written as they are now and removed ones dropped, in `rules`,
- * `addons` and each override's.
- */
-function migrateRuleIds(
-  input: Record<string, unknown>,
-  changed: Changed,
-  notices: Set<string>,
-  where: (id: string) => string,
-): Record<string, unknown> {
-  const migrated: Record<string, unknown> = { ...input };
-  if (input.rules !== undefined) {
-    migrated.rules = migratedRuleKeys(input.rules, changed, notices, where);
-  }
-  if (input.addons !== undefined) {
-    migrated.addons = withoutRemoved(input.addons, changed, notices, where);
-  }
-  const { overrides } = input;
-  if (Array.isArray(overrides)) {
-    const list: unknown[] = overrides;
-    migrated.overrides = list.map((item) => {
-      if (!isRecord(item)) return item;
-      const rules =
-        item.rules === undefined
-          ? {}
-          : { rules: migratedRuleKeys(item.rules, changed, notices, where) };
-      const addons =
-        item.addons === undefined
-          ? {}
-          : { addons: withoutRemoved(item.addons, changed, notices, where) };
-      return { ...item, ...rules, ...addons };
-    });
-  }
-  return migrated;
-}
-
 /** `tsconfig`: one path, or a non-empty list of paths and globs; undefined after an error. */
 function parseTsconfig(value: unknown, errors: string[]): readonly string[] | undefined {
   if (value === undefined) return [DEFAULT_TSCONFIG];
@@ -1783,9 +1635,6 @@ function parseTsconfig(value: unknown, errors: string[]): readonly string[] | un
 export function parseConfig(
   given: unknown,
   configDir: string,
-  configName = "your config",
-  /** The line the config file names an old rule id on, so the notice says where to rename it. */
-  lineOf: (id: string) => number | undefined = () => undefined,
   /** The line the config file names a package's function or class on under `facts`. */
   factLineOf: (name: string, entry: string) => number | undefined = () => undefined,
 ): ParseResult<Config> {
@@ -1795,39 +1644,32 @@ export function parseConfig(
   const tsconfig = parseTsconfig(merged.tsconfig, errors);
   const plugins = parsePlugins(merged.plugins, errors);
   const notices = new Set<string>();
-  const where = (id: string): string => {
-    const line = lineOf(id);
-    return line === undefined ? configName : `${configName}:${String(line)}`;
-  };
-  const input = migrateRuleIds(
-    merged,
-    {
-      renames: renamesOf(plugins),
-      removed: removedOf(plugins),
-      current: new Set(ruleIds(plugins)),
-    },
-    notices,
-    where,
+  const preset = parsePreset(merged.preset, errors);
+  const addons = parseAddons(merged.addons, plugins, errors);
+  const conventions = parseConventions(merged.conventions, errors);
+  const { rules, ruleOptions } = parseRuleSettings(
+    merged.rules ?? {},
+    plugins,
+    conventions,
+    errors,
   );
-  const preset = parsePreset(input.preset, errors);
-  const addons = parseAddons(input.addons, plugins, errors);
-  const conventions = parseConventions(input.conventions, errors);
-  const { rules, ruleOptions } = parseRuleSettings(input.rules ?? {}, plugins, conventions, errors);
   const notes = offByDefaultNotes(plugins, rules, addons);
-  const groups = parseGroupSettings(input.groups ?? {}, plugins, errors);
-  const include = parseStringList(input.include, "include", defaults.include, errors);
-  const written = parseStringList(input.exclude, "exclude", defaults.exclude, errors);
+  const groups = parseGroupSettings(merged.groups ?? {}, plugins, errors);
+  const include = parseStringList(merged.include, "include", defaults.include, errors);
+  const written = parseStringList(merged.exclude, "exclude", defaults.exclude, errors);
   // The packs' test patterns join the list unless the config wrote its own without the defaults.
   const keepsDefaults = defaults.exclude.every((entry) => written.includes(entry));
   const exclude = keepsDefaults ? [...new Set([...written, ...packExcludes(plugins)])] : written;
-  const platform = parseStringList(input.platform, "platform", [], errors);
-  const overrides = parseOverrides(input.overrides, plugins, errors);
-  const ignores = parseIgnores(input.ignores, errors);
-  const rollout = parseRollout(input.rollout, errors);
-  const unknowns = parseUnknowns(input.unknowns, errors);
+  const platform = parseStringList(merged.platform, "platform", [], errors);
+  const overrides = parseOverrides(merged.overrides, plugins, errors);
+  const ignores = parseIgnores(merged.ignores, errors);
+  const rollout = parseRollout(merged.rollout, errors);
+  const unknowns = parseUnknowns(merged.unknowns, errors);
   const factVersions: Record<string, string> = {};
-  const facts = parseFacts(input.facts, errors, factLineOf, factVersions, notices);
-  const maxMemory = parseMaxMemory(input.maxMemory, errors);
+  const facts = parseFacts(merged.facts, errors, factLineOf, factVersions, notices);
+  const maxMemory = parseMaxMemory(merged.maxMemory, errors);
+  const slices = parseSlices(merged.slices, errors);
+  const restarts = parseRestarts(merged.restarts, errors);
   if (errors.length > 0 || tsconfig === undefined) return { ok: false, errors };
   return {
     ok: true,
@@ -1836,7 +1678,7 @@ export function parseConfig(
       tsconfigAsWritten: tsconfig,
       include,
       exclude,
-      replacesDefaultExclude: input.exclude !== undefined && !keepsDefaults,
+      replacesDefaultExclude: merged.exclude !== undefined && !keepsDefaults,
       platform,
       plugins,
       preset,
@@ -1853,6 +1695,8 @@ export function parseConfig(
       ignores,
       unknowns,
       maxMemory,
+      slices,
+      restarts,
       warnings: [...notices],
       notes,
     },

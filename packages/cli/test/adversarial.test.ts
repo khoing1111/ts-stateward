@@ -534,16 +534,24 @@ const CASES: readonly Case[] = [
   { dir: "stable/named-builder-good", expect: [PROVEN("ActionsContext")], exit: 0 },
   {
     dir: "stable/project-hook-in-memo",
-    expect: [NOT_PROVEN("ActionsContext", "not proven: 1 error")],
-    exit: 1,
-    check: { has: ["`n` is read in the `useMemo` but not in its dependencies"] },
+    expect: [
+      UNCHECKED(
+        "ActionsContext",
+        "not checked: `useCounter()` is a hook of the project whose result is not followed",
+      ),
+    ],
+    exit: 0,
   },
   { dir: "stable/project-hook-in-memo-good", expect: [PROVEN("ActionsContext")], exit: 0 },
   {
     dir: "stable/project-hook-value",
-    expect: [NOT_PROVEN("ActionsContext", "not proven: 1 error")],
-    exit: 1,
-    check: { has: ["its value comes from `useActions()`, a hook of the project"] },
+    expect: [
+      UNCHECKED(
+        "ActionsContext",
+        "not checked: `useActions()` is a hook of the project whose result is not followed",
+      ),
+    ],
+    exit: 0,
   },
   { dir: "stable/project-hook-value-good", expect: [PROVEN("ActionsContext")], exit: 0 },
   {
@@ -760,9 +768,16 @@ const CASES: readonly Case[] = [
   { dir: "single-provider/slot-kept-in-object-good", expect: [PROVEN("StoreContext")], exit: 0 },
   {
     dir: "single-provider/reader-through-wrap",
-    expect: [NOT_PROVEN("ThemeContext", "not proven: ")],
-    exit: 1,
-    check: { has: ["`Reader` is rendered through `wrap(…)`, which cannot be followed"] },
+    expect: [
+      UNCHECKED("ThemeContext", "it is rendered through `wrap(…)`, which cannot be followed"),
+    ],
+    exit: 0,
+    check: {
+      has: [
+        "not checked: whether `Reader` is under the Provider of `ThemeContext` (stated required): it is rendered through `wrap(…)`, which cannot be followed",
+      ],
+      not: ["error"],
+    },
   },
   { dir: "single-provider/reader-through-wrap-good", expect: [PROVEN("ThemeContext")], exit: 0 },
   {
@@ -1336,11 +1351,24 @@ const CASES: readonly Case[] = [
   // Round 3: RequiredContext and SingleProvider
   {
     dir: "required-context/let-provider",
+    // The tag is not checked (Q25); the reader in its children is still a missing Provider, since
+    // the walk counts the children of a tag it cannot tell as not under one.
     expect: [NOT_PROVEN("ThemeContext")],
     exit: 1,
-    check: { has: ["the component behind `<Provider>` cannot be followed"] },
+    check: {
+      has: [
+        "not checked: the component behind `<Provider>`, for `ThemeContext` (stated required): it is chosen at run time",
+      ],
+    },
   },
   { dir: "required-context/let-provider-good", expect: [PROVEN("ThemeContext")], exit: 0 },
+  {
+    // The rule is off for the file that holds the tag chosen at run time, so its "not checked"
+    // finding is silenced: the guarantee reads off, never proven (0036).
+    dir: "required-context/picked-off-for-file",
+    expect: [OFF("ThemeContext", "not checked: react-context/provider-missing is off for 1 ")],
+    exit: 0,
+  },
   {
     dir: "single-provider/provider-in-memo",
     expect: [

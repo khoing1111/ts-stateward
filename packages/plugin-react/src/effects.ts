@@ -63,9 +63,27 @@ export function effectsIn(types: TypeQueries, sourceFile: ts.SourceFile): readon
   return effects;
 }
 
-function findEffects(types: TypeQueries, sourceFile: ts.SourceFile): readonly Effect[] {
+/**
+ * The effects `owner` declares itself, not those of the functions in it. A file's effects already
+ * found serve; else only `owner`'s own code is read, so a rule that needs one component asks
+ * nothing about the rest of the file.
+ */
+export function effectsOf(types: TypeQueries, owner: ts.SignatureDeclaration): readonly Effect[] {
+  const known = lastEffects.get(types);
+  const effects =
+    known?.sourceFile === owner.getSourceFile() ? known.effects : findEffects(types, owner, owner);
+  return effects.filter((effect) => effect.owner === owner);
+}
+
+function findEffects(
+  types: TypeQueries,
+  root: ts.Node,
+  only?: ts.SignatureDeclaration,
+): readonly Effect[] {
   const found: Effect[] = [];
   const visit = (node: ts.Node): void => {
+    // A function inside `only` declares effects of its own, which are not `only`'s.
+    if (only !== undefined && node !== only && isFunctionNode(node)) return;
     if (ts.isCallExpression(node)) {
       const hook = reactName(types, calleeName(node.expression));
       const first = node.arguments[0];
@@ -91,7 +109,7 @@ function findEffects(types: TypeQueries, sourceFile: ts.SourceFile): readonly Ef
     }
     ts.forEachChild(node, visit);
   };
-  visit(sourceFile);
+  visit(root);
   return found;
 }
 
@@ -122,7 +140,7 @@ export function bindingOf(
   types: TypeQueries,
   identifier: ts.Node,
 ): { binding: StateBinding; part: "state" | "setter" } | undefined {
-  const symbol = types.symbolAt(identifier);
+  const symbol = types.valueSymbolAt(identifier);
   const declaration = symbol === undefined ? undefined : types.declarationOf(symbol)?.node;
   if (declaration === undefined || !ts.isBindingElement(declaration)) return undefined;
   const pattern = declaration.parent;

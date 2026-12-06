@@ -48,13 +48,6 @@ export function rendersUnderEntry(
   };
 }
 
-export function notFollowed(tag: string, context: string): Message {
-  return {
-    message: `${code(`<${tag}>`)} is outside any component: whether another ${code(context)} Provider is above it is not proven`,
-    hint: `render it in a component's JSX, so stateward can follow where it renders`,
-  };
-}
-
 const READ_IN_JSX = (context: string): string =>
   [
     `a second ${code(context)} Provider may be rendered under the first here; one of`,
@@ -110,6 +103,18 @@ export function providerKept(tag: string, context: string, name: string): NotChe
     [
       "one of",
       `- write the Provider where it renders, in the component's own JSX, so stateward can follow it`,
+      `- or remove \`SingleProvider\` from the type of ${code(context)}, if a second value for part of the tree is intended`,
+    ].join("\n"),
+  );
+}
+
+/** A Provider outside any component (in a plain function): where it renders is not followed. */
+export function providerOutsideComponent(tag: string, context: string): NotChecked {
+  return notChecked(
+    `${code(`<${tag}>`)} is outside any component, so where it renders cannot be followed`,
+    [
+      "one of",
+      `- render it in a component's JSX, so stateward can follow where it renders`,
       `- or remove \`SingleProvider\` from the type of ${code(context)}, if a second value for part of the tree is intended`,
     ].join("\n"),
   );

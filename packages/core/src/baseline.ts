@@ -3,21 +3,14 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { limitFindings } from "./engine.js";
 import { IGNORE_RULE_ID } from "./ignores.js";
-import { renamedRule, renamesOf } from "./renamed.js";
-import type { Renames } from "./renamed.js";
 import type { CheckResult, Config, Finding } from "./types.js";
 
 export const BASELINE_FILE = "stateward.baseline.json";
 /**
  * Version 2 fingerprints a finding by its rule, file and code only, so rewording a message never
- * un-baselines it. Version 1 also hashed the headline; its entries are read as legacy entries.
+ * un-baselines it. Version 1 also hashed the headline; it is no longer read.
  */
 const BASELINE_VERSION = 2;
-const LEGACY_VERSION = 1;
-
-/** What `check` says once when the baseline still has entries an older stateward wrote. */
-export const OUTDATED_BASELINE =
-  "your baseline was written by an older stateward; run `stateward baseline` to refresh it (nothing is lost)";
 
 /**
  * The baseline file cannot be used. The message says which file, why, and what to do;
@@ -33,35 +26,19 @@ export class BaselineError extends Error {
 
 /**
  * One accepted finding (or `count` of them): the rule, the file (relative to the config, forward
- * slashes) and its headline for people reading the file. A `fingerprint` entry recognises its
- * findings after the code moves; a `legacy` entry was written by an older stateward, whose
- * fingerprints included the headline, and accepts up to `count` findings of its rule in its file.
+ * slashes) and its headline for people reading the file. The `fingerprint` recognises its
+ * findings after the code moves.
  */
-export type BaselineEntry =
-  | {
-      kind: "fingerprint";
-      ruleId: string;
-      file: string;
-      fingerprint: string;
-      message: string;
-      /** How many findings share this fingerprint in the file; at least 1. */
-      count: number;
-    }
-  | {
-      kind: "legacy";
-      ruleId: string;
-      file: string;
-      message: string;
-      /** How many findings of the rule in the file it accepts; at least 1. */
-      count: number;
-    };
+export type BaselineEntry = {
+  ruleId: string;
+  file: string;
+  fingerprint: string;
+  message: string;
+  /** How many findings share this fingerprint in the file; at least 1. */
+  count: number;
+};
 
 export type Baseline = { entries: readonly BaselineEntry[] };
-
-/** Whether `baseline` still has entries an older stateward wrote (`OUTDATED_BASELINE`). */
-export function isOutdated(baseline: Baseline | undefined): boolean {
-  return baseline?.entries.some((entry) => entry.kind === "legacy") ?? false;
-}
 
 /** What fingerprinting needs: where paths are relative to, and the text the offsets point into. */
 export type FingerprintContext = {
@@ -92,15 +69,11 @@ function compareText(a: string, b: string): number {
   return a > b ? 1 : 0;
 }
 
-function fingerprintOfEntry(entry: BaselineEntry): string {
-  return entry.kind === "fingerprint" ? entry.fingerprint : "";
-}
-
 function compareEntries(a: BaselineEntry, b: BaselineEntry): number {
   return (
     compareText(a.file, b.file) ||
     compareText(a.ruleId, b.ruleId) ||
-    compareText(fingerprintOfEntry(a), fingerprintOfEntry(b))
+    compareText(a.fingerprint, b.fingerprint)
   );
 }
 
@@ -159,15 +132,6 @@ function keyOf(known: Pick<Known, "ruleId" | "file" | "fingerprint">): string {
   return JSON.stringify([known.ruleId, known.file, known.fingerprint]);
 }
 
-/** The key of a legacy entry: its rule and file (a fingerprint key has three parts). */
-function legacyKeyOf(known: Pick<Known, "ruleId" | "file">): string {
-  return JSON.stringify([known.ruleId, known.file]);
-}
-
-function entryKey(entry: BaselineEntry): string {
-  return entry.kind === "fingerprint" ? keyOf(entry) : legacyKeyOf(entry);
-}
-
 /** Reads each file once; throws `BaselineError` for one that cannot be read (C35). */
 function fingerprinter(context: FingerprintContext): (finding: Finding) => Known {
   const texts = new Map<string, string>();
@@ -212,7 +176,6 @@ export function baselineOf(findings: readonly Finding[], context: FingerprintCon
     const key = keyOf({ ruleId, file, fingerprint: print });
     const before = entries.get(key);
     entries.set(key, {
-      kind: "fingerprint",
       ruleId,
       file,
       fingerprint: print,
@@ -260,17 +223,9 @@ export type BaselineView = {
 };
 
 /**
- * The entry a finding uses up: by its fingerprint, else a legacy entry of its rule in its file
- * (an older stateward's fingerprints cannot be recomputed, so those match by count).
- */
-function matchingKey(known: Known, remaining: ReadonlyMap<string, number>): string | undefined {
-  return [keyOf(known), legacyKeyOf(known)].find((key) => (remaining.get(key) ?? 0) > 0);
-}
-
-/**
  * Lays `baseline` over `result`, which must come from an uncapped run (the cap is applied here,
- * to the new findings only). A finding matches an entry by fingerprint, else a legacy entry of
- * its rule and file, and uses up one of its counts. Only the rules in `ran` are matched: an entry of a rule that did not run is neither
+ * to the new findings only). A finding matches an entry by fingerprint and uses up one of its
+ * counts. Only the rules in `ran` are matched: an entry of a rule that did not run is neither
  * matched nor counted as fixed. Without a baseline everything is new.
  */
 export function applyBaseline(
@@ -288,16 +243,15 @@ export function applyBaseline(
   const fingerprint = fingerprinter(context);
   const remaining = new Map<string, number>();
   for (const entry of baseline.entries) {
-    if (context.ran.has(entry.ruleId)) remaining.set(entryKey(entry), entry.count);
+    if (context.ran.has(entry.ruleId)) remaining.set(keyOf(entry), entry.count);
   }
   const total = new Map(remaining);
   const fresh: Finding[] = [];
   const baselined: Finding[] = [];
   for (const finding of result.findings) {
-    const key =
-      finding.kind === "failure" ? undefined : matchingKey(fingerprint(finding), remaining);
+    const key = finding.kind === "failure" ? undefined : keyOf(fingerprint(finding));
     const left = key === undefined ? undefined : remaining.get(key);
-    if (key === undefined || left === undefined) {
+    if (key === undefined || left === undefined || left <= 0) {
       fresh.push(finding);
       continue;
     }
@@ -310,49 +264,43 @@ export function applyBaseline(
   const fixed = [...remaining.values()].reduce((sum, count) => sum + count, 0);
   const entries = baseline.entries.flatMap((entry): BaselineEntry[] => {
     if (!context.ran.has(entry.ruleId)) return [entry];
-    const key = entryKey(entry);
+    const key = keyOf(entry);
     const count = (total.get(key) ?? 0) - (remaining.get(key) ?? 0);
     return count === 0 ? [] : [{ ...entry, count }];
   });
   return { fresh: capped(fresh), baselined, fixed, pruned: { entries } };
 }
 
-/** An entry as it is in the file, before legacy entries of one rule and file are combined. */
+/** An entry with the key that tells two of the same finding apart. */
 type RawEntry = { entry: BaselineEntry; key: string };
 
-function parseEntry(value: unknown, file: string, version: number, renames: Renames): RawEntry {
+/** What a baseline of version 1, or one with `"legacy"` entries, is told: write it again. */
+const OLD_FILE = "was written by an older stateward, which this one does not read";
+const WRITE_AGAIN = "delete the file and run `stateward baseline` to write it again";
+
+function parseEntry(value: unknown, file: string): RawEntry {
   if (!isRecord(value)) {
     throw broken(file, "has a finding that is not an object", REPAIR);
   }
+  if ("legacy" in value) throw broken(file, OLD_FILE, WRITE_AGAIN);
   const extra = Object.keys(value).find(
-    (key) =>
-      !["ruleId", "file", "fingerprint", "message", "count"].includes(key) &&
-      !(version === BASELINE_VERSION && key === "legacy"),
+    (key) => !["ruleId", "file", "fingerprint", "message", "count"].includes(key),
   );
   if (extra !== undefined)
     throw broken(file, `has a finding with an unknown key "${extra}"`, REPAIR);
-  const { ruleId, file: entryFile, fingerprint, message, count = 1, legacy = false } = value;
-  if (legacy !== true && legacy !== false) {
-    throw broken(
-      file,
-      `has "legacy" ${JSON.stringify(legacy)}; it must be true or left out`,
-      REPAIR,
-    );
-  }
-  const old = version === LEGACY_VERSION || legacy;
+  const { ruleId, file: entryFile, fingerprint, message, count = 1 } = value;
   if (
     typeof ruleId !== "string" ||
     typeof entryFile !== "string" ||
+    typeof fingerprint !== "string" ||
     typeof message !== "string" ||
     ruleId === "" ||
     entryFile === "" ||
-    (!legacy && (typeof fingerprint !== "string" || fingerprint === ""))
+    fingerprint === ""
   ) {
     throw broken(
       file,
-      legacy
-        ? 'has a legacy finding that needs "ruleId", "file" and "message" as text'
-        : 'has a finding that needs "ruleId", "file", "fingerprint" and "message" as text',
+      'has a finding that needs "ruleId", "file", "fingerprint" and "message" as text',
       REPAIR,
     );
   }
@@ -363,52 +311,13 @@ function parseEntry(value: unknown, file: string, version: number, renames: Rena
       REPAIR,
     );
   }
-  if (legacy && fingerprint !== undefined) {
-    throw broken(file, `has a legacy ${ruleId} finding with a "fingerprint"`, REPAIR);
-  }
-  const raw = JSON.stringify([
-    ruleId,
-    entryFile,
-    typeof fingerprint === "string" ? fingerprint : "",
-  ]);
-  // An entry of a renamed rule: its fingerprint hashed the old id, so it is matched by rule and
-  // file, under the new id, until the next `baseline` writes it again.
-  const renamed = renamedRule(renames, ruleId);
-  if (renamed !== undefined) {
-    return {
-      entry: { kind: "legacy", ruleId: renamed, file: entryFile, message, count },
-      key: raw,
-    };
-  }
-  if (!old && typeof fingerprint === "string") {
-    return {
-      entry: { kind: "fingerprint", ruleId, file: entryFile, fingerprint, message, count },
-      key: raw,
-    };
-  }
-  // An entry an older stateward wrote: its fingerprint hashed the headline, so it is matched by
-  // rule and file.
   return {
-    entry: { kind: "legacy", ruleId, file: entryFile, message, count },
-    key: raw,
+    entry: { ruleId, file: entryFile, fingerprint, message, count },
+    key: JSON.stringify([ruleId, entryFile, fingerprint]),
   };
 }
 
-/** Legacy entries of one rule in one file are one entry, their counts added. */
-function combineLegacy(entries: readonly BaselineEntry[]): BaselineEntry[] {
-  const combined = new Map<string, BaselineEntry>();
-  for (const entry of entries) {
-    const key = entryKey(entry);
-    const before = combined.get(key);
-    combined.set(
-      key,
-      before === undefined ? entry : { ...before, count: before.count + entry.count },
-    );
-  }
-  return [...combined.values()];
-}
-
-function parseBaseline(text: string, file: string, renames: Renames): Baseline {
+function parseBaseline(text: string, file: string): Baseline {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -425,18 +334,19 @@ function parseBaseline(text: string, file: string, renames: Renames): Baseline {
   const extra = Object.keys(parsed).find((key) => key !== "version" && key !== "findings");
   if (extra !== undefined) throw broken(file, `has an unknown key "${extra}"`, REPAIR);
   const { version } = parsed;
-  if (version !== BASELINE_VERSION && version !== LEGACY_VERSION) {
+  if (version === 1) throw broken(file, OLD_FILE, WRITE_AGAIN);
+  if (version !== BASELINE_VERSION) {
     throw broken(
       file,
-      `has version ${JSON.stringify(version)}, but this stateward reads versions ${String(LEGACY_VERSION)} and ${String(BASELINE_VERSION)}`,
-      "update stateward, or delete the file and run `stateward baseline` to write it again",
+      `has version ${JSON.stringify(version)}, but this stateward reads version ${String(BASELINE_VERSION)}`,
+      `update stateward, or ${WRITE_AGAIN}`,
     );
   }
   const { findings } = parsed;
   if (!Array.isArray(findings)) throw broken(file, '"findings" must be a list', REPAIR);
   const seen = new Set<string>();
   const entries = findings.map((value: unknown) => {
-    const { entry, key } = parseEntry(value, file, version, renames);
+    const { entry, key } = parseEntry(value, file);
     if (seen.has(key)) {
       throw broken(
         file,
@@ -447,14 +357,14 @@ function parseBaseline(text: string, file: string, renames: Renames): Baseline {
     seen.add(key);
     return entry;
   });
-  return { entries: combineLegacy(entries).sort(compareEntries) };
+  return { entries: entries.sort(compareEntries) };
 }
 
 /**
  * The baseline, or undefined when there is no file. A file that cannot be read or understood
  * throws `BaselineError`, never "no baseline" (C35).
  */
-export function readBaseline(config: Pick<Config, "configDir" | "plugins">): Baseline | undefined {
+export function readBaseline(config: Pick<Config, "configDir">): Baseline | undefined {
   const file = baselineFile(config);
   let text: string;
   try {
@@ -466,24 +376,22 @@ export function readBaseline(config: Pick<Config, "configDir" | "plugins">): Bas
       { cause: error },
     );
   }
-  return parseBaseline(text, file, renamesOf(config.plugins));
+  return parseBaseline(text, file);
 }
 
 function writtenEntry(entry: BaselineEntry): Record<string, unknown> {
   const count = entry.count > 1 ? { count: entry.count } : {};
-  return entry.kind === "fingerprint"
-    ? {
-        ruleId: entry.ruleId,
-        file: entry.file,
-        fingerprint: entry.fingerprint,
-        message: entry.message,
-        ...count,
-      }
-    : { ruleId: entry.ruleId, file: entry.file, message: entry.message, ...count, legacy: true };
+  return {
+    ruleId: entry.ruleId,
+    file: entry.file,
+    fingerprint: entry.fingerprint,
+    message: entry.message,
+    ...count,
+  };
 }
 
 /**
- * Saves the baseline, sorted, in the current version (legacy entries kept, marked `"legacy"`).
+ * Saves the baseline, sorted, in the current version.
  * Atomic: the text goes to a temp file beside the target, then one rename replaces it, so a crash
  * leaves the old file or the new one, never half of it.
  */

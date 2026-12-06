@@ -13,6 +13,7 @@ describe("parseArgs", () => {
         dryRun: false,
         timing: false,
         verifyFixes: false,
+        yes: false,
         cwd: undefined,
         max: undefined,
       },
@@ -38,6 +39,7 @@ describe("parseArgs", () => {
         dryRun: false,
         timing: false,
         verifyFixes: false,
+        yes: false,
         cwd: undefined,
         max: undefined,
         noCache: true,
@@ -61,11 +63,11 @@ describe("parseArgs", () => {
   it("parses the baseline command and its flags", () => {
     expect(parseArgs(["baseline", "--prune"])).toEqual({
       ok: true,
-      value: { kind: "baseline", prune: true, cwd: undefined },
+      value: { kind: "baseline", prune: true, cwd: undefined, yes: false },
     });
     expect(parseArgs(["baseline"])).toEqual({
       ok: true,
-      value: { kind: "baseline", prune: false, cwd: undefined },
+      value: { kind: "baseline", prune: false, cwd: undefined, yes: false },
     });
     expect(parseArgs(["check", "--no-baseline"])).toMatchObject({
       ok: true,
@@ -73,7 +75,7 @@ describe("parseArgs", () => {
     });
     expect(parseArgs(["next", "--baseline"])).toMatchObject({
       ok: true,
-      value: { kind: "next", baseline: true, anyway: false },
+      value: { kind: "next", baseline: true, anyway: false, yes: false },
     });
     expect(parseArgs(["plan", "--no-baseline"])).toEqual({
       ok: false,
@@ -102,6 +104,7 @@ describe("parseArgs", () => {
         dryRun: false,
         timing: false,
         verifyFixes: false,
+        yes: false,
       },
     };
     expect(parseArgs(["check", "--format", "json", "--cwd", "app"])).toEqual(expected);
@@ -121,6 +124,7 @@ describe("parseArgs", () => {
         dryRun: false,
         timing: false,
         verifyFixes: false,
+        yes: false,
       },
     });
     for (const bad of ["0", "-1", "ten", "1.5"]) {
@@ -140,15 +144,15 @@ describe("parseArgs", () => {
   it("parses coverage like check", () => {
     expect(parseArgs(["coverage"])).toEqual({
       ok: true,
-      value: { kind: "coverage", format: "pretty", facts: false, cwd: undefined },
+      value: { kind: "coverage", format: "pretty", facts: false, cwd: undefined, yes: false },
     });
     expect(parseArgs(["coverage", "--format", "json", "--cwd", "app"])).toEqual({
       ok: true,
-      value: { kind: "coverage", format: "json", facts: false, cwd: "app" },
+      value: { kind: "coverage", format: "json", facts: false, cwd: "app", yes: false },
     });
     expect(parseArgs(["coverage", "--facts"])).toEqual({
       ok: true,
-      value: { kind: "coverage", format: "pretty", facts: true, cwd: undefined },
+      value: { kind: "coverage", format: "pretty", facts: true, cwd: undefined, yes: false },
     });
     expect(parseArgs(["check", "--facts"])).toEqual({
       ok: false,
@@ -172,7 +176,7 @@ describe("parseArgs", () => {
     });
   });
 
-  it("parses --yes for init only", () => {
+  it("parses --yes for init and the commands that check", () => {
     expect(parseArgs(["init", "--yes"])).toEqual({
       ok: true,
       value: {
@@ -186,9 +190,13 @@ describe("parseArgs", () => {
         force: false,
       },
     });
-    expect(parseArgs(["check", "--yes"])).toEqual({
+    expect(parseArgs(["check", "--yes"])).toMatchObject({ ok: true, value: { yes: true } });
+    expect(parseArgs(["coverage", "--yes"])).toMatchObject({ ok: true, value: { yes: true } });
+    expect(parseArgs(["explain", "a/b", "--yes"])).toEqual({
       ok: false,
-      errors: ["--yes only applies to init"],
+      errors: [
+        "--yes only applies to init, check, baseline, coverage, plan, next, deps, guarantees",
+      ],
     });
   });
 
@@ -226,7 +234,7 @@ describe("parseArgs", () => {
   it("parses deps and cache", () => {
     expect(parseArgs(["deps", "--format", "json"])).toEqual({
       ok: true,
-      value: { kind: "deps", format: "json", cwd: undefined },
+      value: { kind: "deps", format: "json", cwd: undefined, yes: false },
     });
     expect(parseArgs(["cache", "clean"])).toEqual({
       ok: true,
@@ -241,7 +249,7 @@ describe("parseArgs", () => {
   it("parses guarantees", () => {
     expect(parseArgs(["guarantees", "--format", "json"])).toEqual({
       ok: true,
-      value: { kind: "guarantees", format: "json", cwd: undefined },
+      value: { kind: "guarantees", format: "json", cwd: undefined, yes: false },
     });
     expect(parseArgs(["guarantees", "x"])).toEqual({
       ok: false,
@@ -259,6 +267,7 @@ describe("parseArgs", () => {
         cwd: undefined,
         config: undefined,
         noCache: true,
+        yes: false,
       },
     });
     expect(parseArgs(["routes", "--help"])).toEqual({
@@ -299,11 +308,11 @@ describe("parseArgs", () => {
     ],
     [
       ["init", "--packs", "unions,nope"],
-      '--packs: unknown pack "nope"; known packs: unions, records, async, react-context, errors, ownership, reducers, react, nestjs, typeorm, node',
+      '--packs: unknown pack "nope"; known packs: unions, records, async, react-context, errors, ownership, reducers, react, nestjs, typeorm',
     ],
     [
       ["init", "--packs", ""],
-      '--packs: unknown pack ""; known packs: unions, records, async, react-context, errors, ownership, reducers, react, nestjs, typeorm, node',
+      '--packs: unknown pack ""; known packs: unions, records, async, react-context, errors, ownership, reducers, react, nestjs, typeorm',
     ],
     [["init", "--preset", "loud"], '--preset must be "recommended" or "strict", not "loud"'],
     [["check", "--packs", "unions"], "--packs only applies to init"],
@@ -338,6 +347,7 @@ describe("parseArgs", () => {
         dryRun: false,
         timing: false,
         verifyFixes: false,
+        yes: false,
         cwd: undefined,
         max: 2,
         rule: "guards/a",
@@ -356,6 +366,7 @@ describe("parseArgs", () => {
         dryRun: false,
         timing: false,
         verifyFixes: false,
+        yes: false,
         cwd: undefined,
         max: 2,
         rule: undefined,
@@ -379,15 +390,15 @@ describe("parseArgs", () => {
   it("parses plan with a format, and next with --anyway", () => {
     expect(parseArgs(["plan", "--format", "json", "--cwd", "app"])).toEqual({
       ok: true,
-      value: { kind: "plan", format: "json", cwd: "app" },
+      value: { kind: "plan", format: "json", cwd: "app", yes: false },
     });
     expect(parseArgs(["next"])).toEqual({
       ok: true,
-      value: { kind: "next", anyway: false, baseline: false, cwd: undefined },
+      value: { kind: "next", anyway: false, baseline: false, cwd: undefined, yes: false },
     });
     expect(parseArgs(["next", "--anyway"])).toEqual({
       ok: true,
-      value: { kind: "next", anyway: true, baseline: false, cwd: undefined },
+      value: { kind: "next", anyway: true, baseline: false, cwd: undefined, yes: false },
     });
   });
 

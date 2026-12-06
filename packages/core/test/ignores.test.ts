@@ -5,6 +5,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { expectMessageStandard } from "../src/testing.js";
 import { IGNORE_RULE_ID, check, createChecker, emptyCache, parseConfig } from "../src/internal.js";
+import { checkedRulesAt } from "../src/index.js";
 import { parseSnapshot, toSnapshot } from "../src/internal.js";
 import { summaryFromText } from "../src/cache.js";
 import type { CheckResult, Plugin, ResultCache, Rule } from "../src/internal.js";
@@ -355,6 +356,33 @@ describe("ignore comments", () => {
       "write `p/flag`, the rule with the nearest name; until then the comment ignores nothing",
     );
     expect(finding.fixes[0]?.edits[0]?.newText).toBe("p/flag");
+  });
+
+  it("reads a check comment above a declaration, covers nothing with it, and judges its rule ids", () => {
+    const text = [
+      "// stateward-check p/flag",
+      "const bad1 = 1;",
+      "// stateward-check p/flga",
+      "const bad2 = 2;",
+      "// stateward-check",
+      "const plain = 3;",
+      "",
+    ].join("\n");
+    const cwd = project({ "a.ts": text });
+    const result = run(cwd);
+    expect(summary(result)).toEqual([
+      "p/flag: `bad1` is bad",
+      "stateward/ignore: `p/flga` is not a stateward rule",
+      "p/flag: `bad2` is bad",
+      "stateward/ignore: check comment does not name a rule",
+    ]);
+    expectMessageStandard(result.findings);
+    const source = ts.createSourceFile("a.ts", text, ts.ScriptTarget.Latest, true);
+    expect(source.statements.map((statement) => checkedRulesAt(source, statement))).toEqual([
+      ["p/flag"],
+      ["p/flga"],
+      [],
+    ]);
   });
 
   it("does not let an ignore silence the findings about ignores, or a failure", () => {

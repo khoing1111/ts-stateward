@@ -14,18 +14,12 @@ const load = {
   timerRunsAfterUnmount: moduleLoader(() => import("./timer-runs-after-unmount.js")),
   closureReadsStaleState: moduleLoader(() => import("./closure-reads-stale-state.js")),
   indexKeyOnReorderedList: moduleLoader(() => import("./index-key-on-reordered-list.js")),
+  combineStates: moduleLoader(() => import("./combine-states.js")),
 };
 
 export function react() {
   return definePlugin({
     name: "react",
-    renamed: {
-      // 1.2.0 moved this rule to the react-context pack.
-      "react/provider-value-changes-every-render":
-        "react-context/provider-value-changes-every-render",
-      // A team convention, off in every preset (R129): the id says so.
-      "react/index-key-on-reordered-list": "react/convention/index-key-on-reordered-list",
-    },
     facts: REACT_FACTS,
     factsVerified: REACT_FACTS_VERIFIED,
     description:
@@ -75,6 +69,11 @@ export function react() {
         RULES["convention/index-key-on-reordered-list"],
         load.indexKeyOnReorderedList,
         (module) => module.indexKeyOnReorderedList,
+      ),
+      "convention/combine-states-to-eliminate-invalid-state": lazyRule(
+        RULES["convention/combine-states-to-eliminate-invalid-state"],
+        load.combineStates,
+        (module) => module.combineStates,
       ),
     },
     editor: { guarantees },

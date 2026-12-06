@@ -187,9 +187,18 @@ function statedList(contexts: readonly string[]): string {
   return `${codeList(contexts)} (${STATED})`;
 }
 
+/** `the Provider of`, `the Providers of`. */
+function providersOfText(contexts: readonly string[]): string {
+  return contexts.length === 1 ? "the Provider of" : "the Providers of";
+}
+
+/**
+ * A stated context's reader that no entry point renders. Not checked (0036): where it is rendered
+ * cannot be followed, so the guarantee reads "not checked" for it, not "not proven".
+ */
 export function unreachableStated(component: string, contexts: readonly string[]): Message {
   return {
-    message: `${code(component)} reads ${statedList(contexts)}, but no entry point renders it`,
+    message: `not checked: whether ${code(component)} is under ${providersOfText(contexts)} ${statedList(contexts)}: no entry point renders it`,
     hint: oneOf(
       "render it from the app, under the Provider",
       `list it in ${code("entries")} in the react-context options`,
@@ -204,14 +213,14 @@ export function unreachableStatedThroughEscape(
   sink: string,
 ): Message {
   return {
-    message: `${code(component)} is rendered through ${code(sink)}, which cannot be followed, so ${statedList(contexts)} ${contexts.length === 1 ? "is" : "are"} not proven for it`,
+    message: `not checked: whether ${code(component)} is under ${providersOfText(contexts)} ${statedList(contexts)}: it is rendered through ${code(sink)}, which cannot be followed`,
     hint: oneOf(`render it in JSX, not through ${code(sink)}, under the Provider`, PROP),
   };
 }
 
 export function noEntryPointStated(contexts: readonly string[]): Message {
   return {
-    message: `${statedList(contexts)} cannot be proven: no entry point is found`,
+    message: `not checked: the Providers of ${statedList(contexts)}: no entry point is found`,
     hint: oneOf(
       `render the app with ${code("createRoot(…).render(<App/>)")}`,
       `list the entry point in ${code("entries")} in the react-context options`,
@@ -219,16 +228,15 @@ export function noEntryPointStated(contexts: readonly string[]): Message {
   };
 }
 
-/**
- * A place that cannot be followed, where a stated context is not proven: the "not checked"
- * message of that place, now an error, with how to make it provable.
- */
 const PROP = "pass the value to the component as a prop instead of through the context";
 
-export function unprovable(base: Unchecked, contexts: readonly string[]): Message {
-  const verb = contexts.length === 1 ? "is" : "are";
+/**
+ * A place that cannot be followed where a stated context may be read without its Provider: the
+ * "not checked" message of that place, naming the stated contexts, with how to make it provable.
+ */
+export function notCheckedStated(base: Unchecked, contexts: readonly string[]): Message {
   return {
-    message: `${statedList(contexts)} ${verb} not proven: ${base.what} cannot be followed`,
+    message: `not checked: ${base.what}, for ${statedList(contexts)}: ${base.why}`,
     hint: base.hint.startsWith("one of\n") ? `${base.hint}\n- or ${PROP}` : oneOf(base.hint, PROP),
   };
 }

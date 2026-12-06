@@ -2,7 +2,7 @@
 
 # typeorm
 
-TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.
+TypeORM (experimental): queries that leave their transaction, miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.
 
 ## Turn it on
 
@@ -29,8 +29,6 @@ It publishes `typeorm/queries` for the rules of other packs to read: see [read w
 | [write-ignores-version-column](../rules/typeorm/write-ignores-version-column.md) | a write to a versioned entity that does not compare its `@VersionColumn` | A write to an entity with `@VersionColumn` that does not compare the version: a `save` of an entity loaded and changed without a pessimistic write lock, or an `update` whose condition has no version. A stale copy then overwrites newer changes. | Core | error | error |
 | [lost-update](../rules/typeorm/lost-update.md) | a column read, changed and saved without a lock, which a concurrent save overwrites (heuristic) | A column of an entity loaded without a lock, changed from its loaded value (`account.balance += amount`) and saved: a concurrent request that loaded the same row overwrites the change. | Add-on `lost-update` | warning | warning |
 | [query-in-loop](../rules/typeorm/query-in-loop.md) | a read query in a loop over another query's rows (N+1 queries) (heuristic) | A read query in a loop over the result of another query, filtered by each item: one query per item (N+1 queries) where one query with `In(…)` or a join would do. | Add-on `query-in-loop` | warning | warning |
-| [unstable-page-order](../rules/typeorm/unstable-page-order.md) | a paged TypeORM query with no order, or an order that does not end with a unique column | A TypeORM query that returns a page (`take`, `skip`, `limit` or `offset`) with no order, or with an order whose last column is not unique: the database returns rows in no fixed order, so pages can repeat or skip rows. | Add-on `unstable-page-order` | warning | warning |
-| [where-condition-dropped](../rules/typeorm/where-condition-dropped.md) | a TypeORM query whose `where` loses a condition when a value is `undefined` or `null`, or has none when an array is empty | A `find` or `findOneBy` whose `where` has a value that can be `undefined` or `null`, or is an array that can be empty: TypeORM drops that condition, so the query matches more rows than written, up to every row of the table. | Add-on `where-condition-dropped` | error | error |
 
 ## [timestamp-without-time-zone](../rules/typeorm/timestamp-without-time-zone.md)
 
@@ -268,68 +266,12 @@ Fix: load every user's orders in one query, then group them.
 
 Add-on rule, off until you list `typeorm/query-in-loop` in `addons`; then warning under `recommended` and `strict`. It judges from patterns in the code, not only from types, so it can be wrong: it is never an error unless you make it one. Group: `typeorm/queries`.
 
-## [unstable-page-order](../rules/typeorm/unstable-page-order.md)
-
-A TypeORM query that returns a page (`take`, `skip`, `limit` or `offset`) with no order, or with an order whose last column is not unique: the database returns rows in no fixed order, so pages can repeat or skip rows.
-
-```ts
-// …
-export class Invoice {
-  @PrimaryGeneratedColumn()
-  id!: number;
-
-  @Column({ type: "timestamptz" })
-  createdAt!: Date;
-}
-
-export function invoicePage(invoices: Repository<Invoice>, page: number) {
-  return invoices.find({ take: 20, skip: page * 20 });
-}
-```
-
-```text
-warning[typeorm/unstable-page-order]: `take` and `skip` without `order` return rows in no fixed order, so pages can repeat or skip rows
-```
-
-Fix: order the rows, ending with a unique column such as the primary key.
-
-Add-on rule, off until you list `typeorm/unstable-page-order` in `addons`; then warning under `recommended` and `strict`. Group: `typeorm/queries`.
-
-## [where-condition-dropped](../rules/typeorm/where-condition-dropped.md)
-
-A `find` or `findOneBy` whose `where` has a value that can be `undefined` or `null`, or is an array that can be empty: TypeORM drops that condition, so the query matches more rows than written, up to every row of the table.
-
-```ts
-// …
-export class Invoice {
-  @PrimaryGeneratedColumn()
-  id!: number;
-
-  @Column({ type: "text" })
-  orgId!: string;
-}
-
-export function invoicesOf(invoices: Repository<Invoice>, orgId?: string) {
-  return invoices.find({ where: { orgId } });
-}
-```
-
-```text
-error[typeorm/where-condition-dropped]: `orgId` can be `undefined`, and `find` then ignores it and returns every row
-```
-
-Fix: check the value before the query, so the condition is always there.
-
-Add-on rule, off until you list `typeorm/where-condition-dropped` in `addons`; then error under `recommended` and `strict`. Group: `typeorm/queries`.
-
 ## Add-ons
 
 List an add-on in `addons` to turn on its rules: `addons: ["typeorm/<add-on>"]`.
 
 - `typeorm/lost-update`: `lost-update`
 - `typeorm/query-in-loop`: `query-in-loop`
-- `typeorm/unstable-page-order`: `unstable-page-order`
-- `typeorm/where-condition-dropped`: `where-condition-dropped`
 
 ## Use with `eslint-plugin-typeorm-typescript`
 

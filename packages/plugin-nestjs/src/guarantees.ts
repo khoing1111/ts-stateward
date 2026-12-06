@@ -89,7 +89,7 @@ const inputGuarantees: Guarantees = (input) => {
         location: at,
         ruleId: INPUT_ID,
         promise:
-          "each handler parameter gets the type it declares, as `nestjs/input-type-mismatch` checks it, for routes whose pipes stateward reads; what DTO validators accept is `nestjs/validator-type-mismatch`'s, outside this guarantee",
+          "each handler parameter gets the type it declares, as `nestjs/input-type-mismatch` checks it, for routes whose pipes stateward reads; what DTO validators accept is outside this guarantee",
         covers: ROUTE,
         covered: model.routes.map((view) => ({
           name: routeText(view),

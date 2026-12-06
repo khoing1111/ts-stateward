@@ -47,8 +47,6 @@ export function definePlugin<
   reports?: Readonly<Record<string, PluginReport>>;
   analyses?: Readonly<Record<string, PluginAnalysis>>;
   defaultExclude?: readonly string[];
-  renamed?: Readonly<Record<string, string>>;
-  removed?: readonly string[];
 }): PluginOf<N, R> {
   return plugin;
 }

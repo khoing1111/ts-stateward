@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  renewEveryFiles,
   addonNames,
   createChecker,
   emptyCache,
@@ -14,7 +15,6 @@ import type { CheckerSlicing, Plugin } from "@stateward/core/internal";
 import { asyncFlow } from "@stateward/plugin-async";
 import { errors } from "@stateward/plugin-errors";
 import { nestjs } from "@stateward/plugin-nestjs";
-import { node } from "@stateward/plugin-node";
 import { ownership } from "@stateward/plugin-ownership";
 import { react } from "@stateward/plugin-react";
 import { reactContext } from "@stateward/plugin-react-context";
@@ -37,7 +37,6 @@ const PACKS: readonly { folder: string; plugin: () => Plugin }[] = [
   { folder: "plugin-async", plugin: asyncFlow },
   { folder: "plugin-errors", plugin: errors },
   { folder: "plugin-nestjs", plugin: nestjs },
-  { folder: "plugin-node", plugin: node },
   { folder: "plugin-ownership", plugin: ownership },
   { folder: "plugin-react", plugin: react },
   { folder: "plugin-react-context", plugin: reactContext },
@@ -57,7 +56,7 @@ function projectFolders(dir: string): string[] {
   return here ? [dir, ...below] : below;
 }
 
-const PER_FILE_REVERSED: CheckerSlicing = { filesPerChecker: () => 1, reversed: true };
+const PER_FILE_REVERSED: CheckerSlicing = { renewBefore: renewEveryFiles(1), reversed: true };
 
 /** The findings and the cached results of one check, as JSON text; the error text if it threw. */
 function outcome(dir: string, plugin: Plugin, slicing: CheckerSlicing | undefined): string {

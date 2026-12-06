@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { totalmem } from "node:os";
 import { getHeapStatistics } from "node:v8";
 import {
   BASELINE_FILE,
@@ -8,8 +9,9 @@ import {
   DEFAULT_CONFIG_FILE,
   DEFAULT_PRESET,
   MemoryBudgetError,
+  TightMemoryDeclined,
+  describeTight,
   NothingToCheckError,
-  OUTDATED_BASELINE,
   PLACEHOLDER_CLASS,
   ROLLOUT_FILE,
   RolloutError,
@@ -24,6 +26,7 @@ import {
   cleanResultsCache,
   createChecker,
   createTimingRecorder,
+  processHeap,
   describeNotChecked,
   describePlan,
   describeTurnOn,
@@ -33,7 +36,6 @@ import {
   findConfigFile,
   findConfigUpward,
   groupIds,
-  isOutdated,
   loadConfig,
   loadConfigFile,
   displayPath,
@@ -41,10 +43,6 @@ import {
   openDiskCache,
   readBaseline,
   readRollout,
-  renamedIdsIn,
-  renamedRule,
-  removedOf,
-  renamesOf,
   resultsCacheLimit,
   resultsCacheStats,
   ruleIds,
@@ -64,13 +62,13 @@ import type {
   RunTiming,
   FixSetReview,
   ParseResult,
-  ResultCache,
   RuleSelection,
   CheckResult,
-  Renames,
   SaveOutcome,
   DiskCache,
+  GuardRenewal,
   MemoryPlan,
+  TightMemory,
 } from "@stateward/core/internal";
 import { parseArgs } from "./args.js";
 import {
@@ -81,7 +79,7 @@ import {
   usageAfterError,
 } from "./help.js";
 import type { PackCommand, PackCommands } from "./help.js";
-import type { Command } from "./args.js";
+import type { Command, EngineFlags } from "./args.js";
 import { buildCoverage, formatCoverageJson, formatCoveragePretty } from "./coverage.js";
 import {
   buildFactsCoverage,
@@ -140,8 +138,15 @@ import {
 import type { FixPlan } from "./fix.js";
 import { writeHook } from "./hook.js";
 import { realPath } from "./real-path.js";
-import { formatTiming } from "./timing.js";
-import { JOURNAL_NOTE_ENV } from "./heap.js";
+import { formatTiming, renewalLine } from "./timing.js";
+import {
+  JOURNAL_NOTE_ENV,
+  RESTARTS_NOTE_ENV,
+  earlierRuns,
+  machineLimitMb,
+  usableMemory,
+} from "./heap.js";
+import { SettingsError, checkerStrategyOf, restartsOf } from "./settings.js";
 import { describeScriptRun, projectScripts } from "./scripts.js";
 import { buildPlanReport, formatPlanJson, formatPlanPretty } from "./plan.js";
 import {
@@ -168,6 +173,11 @@ export type CliEnv = {
   color: boolean;
   /** Set when stdin and stdout are both terminals: only then does `init` ask questions. */
   terminal?: Terminal | undefined;
+  /**
+   * Asks a question on the error output and returns the typed answer. Set when stdin and the error
+   * output are terminals and no `CI` variable is set (bin.ts); left out, `check` never asks.
+   */
+  ask?: ((question: string) => string) | undefined;
   /**
    * The folder where `check` keeps the results of earlier runs for a project (disk-cache.ts in
    * core), or undefined for none. Left out, nothing is read or written (a test or an embedding program).
@@ -202,23 +212,10 @@ function readTextOrUndefined(file: string): string | undefined {
 }
 
 /**
- * `unknown rule "<id>"`, with the rule ids that end in what was typed ("table-type-too-loose" finds
- * "records/table-type-too-loose"), then every known id. A rule a release renamed or removed says
- * so instead.
+ * `unknown rule "<id>"`, with the rule ids that end in what was typed ("ambiguous-table" finds
+ * "records/ambiguous-table"), then every known id.
  */
-export function unknownRuleMessage(
-  ruleId: string,
-  known: readonly string[],
-  renames: Renames,
-  removed: ReadonlySet<string> = new Set(),
-): string {
-  if (removed.has(ruleId) && !known.includes(ruleId)) {
-    return `\`${ruleId}\` was removed from stateward; it has no page and nothing to run`;
-  }
-  const renamed = renamedRule(renames, ruleId);
-  if (renamed !== undefined && known.includes(renamed)) {
-    return `\`${ruleId}\` is now \`${renamed}\`; use the new id`;
-  }
+export function unknownRuleMessage(ruleId: string, known: readonly string[]): string {
   const close = known.filter(
     (id) => id.endsWith(`/${ruleId}`) || (ruleId.length >= 3 && id.includes(ruleId)),
   );
@@ -232,14 +229,7 @@ function selectRule(config: Config, ruleId: string | undefined): ParseResult<Rul
   if (!ruleIds(config.plugins).includes(ruleId)) {
     return {
       ok: false,
-      errors: [
-        unknownRuleMessage(
-          ruleId,
-          [...ruleIds(config.plugins)].sort(),
-          renamesOf(config.plugins),
-          removedOf(config.plugins),
-        ),
-      ],
+      errors: [unknownRuleMessage(ruleId, [...ruleIds(config.plugins)].sort())],
     };
   }
   for (const plugin of config.plugins) {
@@ -326,7 +316,7 @@ type Analysis = {
   result: CheckResult;
   view: BaselineView;
   baseline: Baseline | undefined;
-  accepted: { baselined: number; fixed: number; outdated: boolean } | undefined;
+  accepted: { baselined: number; fixed: number } | undefined;
   summaryScope: { files: number; elsewhere: number } | undefined;
   /** Test and story files that were checked because the config's `exclude` replaces the default list. */
   testFiles: number;
@@ -411,6 +401,69 @@ function keepProgress(disk: DiskCache, dir: string, env: CliEnv): void {
   }
 }
 
+/**
+ * Whether the check reads the projects' sizes before it starts (a few seconds on a large project):
+ * when a limit was set, which is planned for, or, where the heap can be watched (`canAdvise`),
+ * when no results are cached, so the run is cold and long anyway. A warm run with the limit
+ * stateward chose (about 2 s) does no sizing.
+ */
+export function needsMemoryPlan({
+  budget,
+  cachedFiles,
+  canAdvise,
+}: {
+  budget: number | undefined;
+  cachedFiles: number;
+  canAdvise: boolean;
+}): boolean {
+  return budget !== undefined || (canAdvise && cachedFiles === 0);
+}
+
+/** This process's heap limit (MB). */
+const ownHeapLimitMb = (): number =>
+  Math.floor(getHeapStatistics().heap_size_limit / (1024 * 1024));
+
+/**
+ * What to do when the memory limit is tight: say so once (a restarted process does not), and, where
+ * a person can answer (`CliEnv.ask`: a terminal, no CI) and `--yes` or `STATEWARD_YES=1` did not
+ * answer, ask whether to continue. Everywhere else the note is printed and the check continues.
+ */
+export function tightMemoryAnswer(
+  tight: TightMemory,
+  yes: boolean,
+  env: CliEnv,
+): "continue" | "stop" {
+  if (startedAfterOthers(env)) return "continue";
+  // Once for the command: `--fix` checks twice, and a declined question never gets here again.
+  if (!sayOnce(env, "tight", `stateward: info: ${describeTight(tight)}\n`)) return "continue";
+  const answered = yes || env.environment?.STATEWARD_YES === "1";
+  if (answered || env.ask === undefined) return "continue";
+  const reply = env.ask(`Continue with ${tight.limitMb.toLocaleString("en-US")} MB? [Y/n] `);
+  return /^\s*n/i.test(reply) ? "stop" : "continue";
+}
+
+/** Tells the process watching this one how many restarts are allowed (heap.ts), when it asks for a note. */
+function noteRestarts(
+  environment: Readonly<Record<string, string | undefined>>,
+  restarts: number,
+): void {
+  const note = environment[RESTARTS_NOTE_ENV];
+  if (note === undefined || note === "") return;
+  try {
+    writeFileSync(note, String(restarts));
+  } catch {
+    // The watching process then uses the flag, the environment or the default.
+  }
+}
+
+/**
+ * Whether an earlier process of this command ran out of memory: it printed what comes before the
+ * check (the config's warnings and notes, the memory plan), so this one does not print it again.
+ */
+function startedAfterOthers(env: CliEnv): boolean {
+  return earlierRuns(env.environment ?? {}).count > 0;
+}
+
 const megabytes = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
 /**
@@ -438,11 +491,6 @@ function reportSave(outcome: SaveOutcome, dir: string, env: CliEnv): void {
   }
 }
 
-/** `cache` for core's `check`, which takes a cache or leaves it out. */
-function cacheOption(cache: ResultCache | undefined): { cache?: ResultCache } {
-  return cache === undefined ? {} : { cache };
-}
-
 /**
  * The memory budget of a check (MB): the one asked for, but never more than this process's heap
  * limit, which bin.ts sets from the same setting unless `NODE_OPTIONS` or node's own flag set it.
@@ -450,12 +498,105 @@ function cacheOption(cache: ResultCache | undefined): { cache?: ResultCache } {
 function memoryBudget(requested: number, env: CliEnv): number {
   const limit = Math.floor(getHeapStatistics().heap_size_limit / (1024 * 1024));
   if (limit >= requested) return requested;
+  if (startedAfterOthers(env)) return limit;
   // `STATEWARD_NO_RESPAWN=1`, or a smaller limit in `NODE_OPTIONS`, kept Node's limit: said, so a
   // budget refused below needs no second guess about which limit counted.
   env.stderr(
     `stateward: info: memory budget ${requested.toLocaleString("en-US")} MB lowered to this process's heap limit, ${limit.toLocaleString("en-US")} MB\n`,
   );
   return limit;
+}
+
+/** Says `text` on the error output the first time in this command's run; later calls say nothing. */
+const saidInRun = new WeakMap<CliEnv, Set<string>>();
+function sayOnce(env: CliEnv, key: string, text: string): boolean {
+  const keys = saidInRun.get(env) ?? new Set<string>();
+  saidInRun.set(env, keys);
+  if (keys.has(key)) return false;
+  keys.add(key);
+  env.stderr(text);
+  return true;
+}
+
+/**
+ * What every command that runs the check engine tells `createChecker` about memory: when a
+ * project's type checker is renewed (`slices`), the plan for a limit that was set, and the note
+ * about a limit that is tight. A runtime whose heap cannot be watched has no guard and no note:
+ * the planned slices alone apply.
+ */
+function engineOptions({
+  flags,
+  config,
+  cwd,
+  env,
+  cachedFiles,
+  verbose,
+}: {
+  flags: EngineFlags;
+  config: Config;
+  cwd: string;
+  env: CliEnv;
+  cachedFiles: number;
+  verbose: boolean;
+}): Pick<Parameters<typeof createChecker>[0], "checkers" | "memory"> {
+  const environment = env.environment ?? {};
+  const strategy = checkerStrategyOf({
+    flag: flags.slices,
+    config: config.slices,
+    environment,
+  });
+  noteRestarts(
+    environment,
+    restartsOf({ flag: flags.restarts, config: config.restarts, environment }),
+  );
+  const budget = flags.maxMemory ?? config.maxMemory;
+  const heap = processHeap();
+  if (heap === undefined && verbose && !startedAfterOthers(env)) {
+    sayOnce(
+      env,
+      "no-heap-guard",
+      "stateward: info: the heap guard and the memory note are off: this runtime cannot read its live heap, so only the slices the memory plan asks for apply\n",
+    );
+  }
+  return {
+    // When a project's checker is renewed, with or without a budget (checker-strategy.ts).
+    checkers: {
+      strategy,
+      ...(heap === undefined ? {} : { heap }),
+      ...(verbose
+        ? {
+            // (one line each time the heap renews a checker)
+            renewed: (renewal: GuardRenewal) => {
+              env.stderr(renewalLine(renewal, (tsconfig) => displayPath(cwd, tsconfig)));
+            },
+          }
+        : {}),
+    },
+    // A budget the developer set is planned for (slices of files per type checker); without one
+    // the check keeps one checker per project, the fastest, and a run that runs out of memory
+    // resumes from its journal (heap.ts).
+    ...(needsMemoryPlan({ budget, cachedFiles, canAdvise: heap !== undefined })
+      ? {
+          memory: {
+            // A limit the developer set is planned for; the limit stateward chose only advises.
+            mb: budget === undefined ? ownHeapLimitMb() : memoryBudget(budget, env),
+            slices: budget !== undefined,
+            machineMb: machineLimitMb(usableMemory(totalmem(), process.constrainedMemory())),
+            ...(heap === undefined
+              ? {}
+              : {
+                  tight: (tight: TightMemory) => tightMemoryAnswer(tight, flags.yes, env),
+                }),
+            planned: (plan: Extract<MemoryPlan, { kind: "fits" }>) => {
+              const line = describePlan(plan, (tsconfig) => displayPath(cwd, tsconfig));
+              if (line !== undefined && !startedAfterOthers(env)) {
+                sayOnce(env, "plan", `stateward: info: ${line}\n`);
+              }
+            },
+          },
+        }
+      : {}),
+  };
 }
 
 /** One check of the project as `command` asks: the rules, the cache, ignores, the baseline and the chosen files. */
@@ -472,7 +613,14 @@ function analyse(
   const { dir, disk } = resultsCacheOf(command, cwd, config, env);
   if (disk !== undefined) keepProgress(disk, dir ?? "", env);
   const recorder = command.timing ? createTimingRecorder() : undefined;
-  const budget = command.maxMemory ?? config.maxMemory;
+  const engine = engineOptions({
+    flags: command,
+    config,
+    cwd,
+    env,
+    cachedFiles: disk?.cache.files.size ?? 0,
+    verbose: command.verbose === true,
+  });
   const checker = createChecker({
     config,
     cwd,
@@ -483,20 +631,7 @@ function analyse(
     // Nothing asks the programs for more once the rules read the files, unless fixes are tried.
     ...(tryFixes ? {} : { retainPrograms: false as const }),
     cache: disk?.cache ?? false,
-    // A budget the developer set is planned for (slices of files per type checker); without one
-    // the check keeps one checker per project, the fastest, and a run that runs out of memory
-    // resumes once from its journal (heap.ts).
-    ...(budget === undefined
-      ? {}
-      : {
-          memory: {
-            mb: memoryBudget(budget, env),
-            planned: (plan: Extract<MemoryPlan, { kind: "fits" }>) => {
-              const line = describePlan(plan, (tsconfig) => displayPath(cwd, tsconfig));
-              if (line !== undefined) env.stderr(`stateward: info: ${line}\n`);
-            },
-          },
-        }),
+    ...engine,
   });
   // `--staged`: the staged text of the staged files, so the check sees what will be committed.
   const raw = checker.check(changed?.overlays);
@@ -531,11 +666,7 @@ function analyse(
       accepted:
         baseline === undefined
           ? undefined
-          : {
-              baselined: view.baselined.length,
-              fixed: view.fixed,
-              outdated: isOutdated(baseline),
-            },
+          : { baselined: view.baselined.length, fixed: view.fixed },
       summaryScope:
         scoped === undefined ? undefined : { files: scoped.files, elsewhere: scoped.elsewhere },
       testFiles: raw.stats.testFiles ?? 0,
@@ -584,46 +715,6 @@ function leftLine(left: number, introduced: number): string {
   return introduced === 0
     ? need
     : `${need}; ${String(introduced)} of ${left === 1 ? "it" : "them"} ${introduced === 1 ? "was" : "were"} caused by the fixes`;
-}
-
-/**
- * `check --fix` writes the old rule ids the config file names as they are now (`renamed.ts`).
- * Safe: the config already reads them as the new ids. With `--dry-run` it prints the diff.
- */
-function renameConfigIds(
-  config: Config & { configFile: string },
-  dryRun: boolean,
-  cwd: string,
-  env: CliEnv,
-): void {
-  const before = readTextOrUndefined(config.configFile);
-  if (before === undefined) return;
-  const known = new Set(ruleIds(config.plugins));
-  // An id whose rule moved to a pack the config does not load stays: the notice says to add the
-  // pack or remove the line, and renaming it would make the config fail to load.
-  const places = renamedIdsIn(renamesOf(config.plugins), before).filter(
-    (place) => !known.has(place.before) && known.has(place.now),
-  );
-  if (places.length === 0) return;
-  const edits = places.map((place) => ({
-    start: place.start,
-    end: place.end,
-    newText: place.now,
-  }));
-  const name = displayPath(cwd, config.configFile);
-  if (dryRun) env.stdout(unifiedDiff(name, before, edits));
-  else {
-    const after = [...edits]
-      .reverse()
-      .reduce(
-        (text, edit) => text.slice(0, edit.start) + edit.newText + text.slice(edit.end),
-        before,
-      );
-    writeFileSync(config.configFile, after);
-  }
-  env.stdout(
-    `${dryRun ? "Would rename" : "Renamed"} ${plural(places.length, "old rule id")} in ${name}${dryRun ? "; nothing was written" : ""}.\n`,
-  );
 }
 
 /** Whether `check --fix` wrote `facts` lines: the first check's findings are then stale. */
@@ -701,7 +792,6 @@ async function runFix(
     );
     return 2;
   }
-  renameConfigIds(config, command.dryRun, cwd, env);
   // The first check ran without the `facts` lines written here: its "No problems." may no longer
   // hold, so it is not said (the line written says to run `check`).
   const wroteFacts = await offerFactLines(config, command.dryRun, first.result.findings, cwd, env);
@@ -841,10 +931,6 @@ async function runCheck(
   const excludeHint =
     command.format === "pretty" && testFiles > 0 ? excludeNotice(testFilesByPattern) : "";
   const hint = `${actionsHint}${excludeHint}`;
-  // The pretty report says it in its summary; the other formats keep stdout for the findings.
-  if (command.format !== "pretty" && accepted?.outdated === true) {
-    env.stderr(`stateward: ${OUTDATED_BASELINE}\n`);
-  }
   if (command.format !== "pretty") {
     for (const line of notesLines(result.notes, place.here)) env.stderr(`stateward: ${line}\n`);
   }
@@ -873,7 +959,10 @@ async function runCheck(
     // After the summary; on stderr when stdout is for a machine (json, github).
     // maxRSS is in kilobytes: the most memory this process has held, for the whole run.
     const peakBytes = process.resourceUsage().maxRSS * 1024;
-    const text = formatTiming(timing.run, timing.fixTrialsMs, peakBytes);
+    const text = formatTiming(timing.run, timing.fixTrialsMs, peakBytes, {
+      earlier: earlierRuns(env.environment ?? {}),
+      show: (tsconfig) => displayPath(env.cwd, tsconfig),
+    });
     if (command.format === "pretty") env.stdout(text);
     else env.stderr(text);
   }
@@ -967,13 +1056,21 @@ async function runBaseline(
   }
   const selection: RuleSelection = { kind: "configured" };
   const results = sharedCache(command, cwd, config, env);
-  const result = check({
+  const result = createChecker({
     config,
     cwd,
     rules: selection,
     uncapped: true,
-    ...cacheOption(results.cache),
-  });
+    cache: results.cache ?? false,
+    ...engineOptions({
+      flags: command,
+      config: config,
+      cwd: cwd,
+      env,
+      cachedFiles: results.cache?.files.size ?? 0,
+      verbose: false,
+    }),
+  }).check();
   results.save();
   // A rule that failed means the findings are incomplete: baselining them would accept too little.
   const failures = result.findings.filter((finding) => finding.kind === "failure");
@@ -1035,7 +1132,19 @@ async function runCoverage(
   const loaded = await loadForAnalysis(place, env);
   if (!loaded.ok) return fail(env, loaded.errors);
   const results = sharedCache(command, cwd, loaded.value, env);
-  const checker = createChecker({ config: loaded.value, cwd, cache: results.cache ?? false });
+  const checker = createChecker({
+    config: loaded.value,
+    cwd,
+    cache: results.cache ?? false,
+    ...engineOptions({
+      flags: command,
+      config: loaded.value,
+      cwd: cwd,
+      env,
+      cachedFiles: results.cache?.files.size ?? 0,
+      verbose: false,
+    }),
+  });
   const raw = checker.check();
   results.save();
   // Findings the baseline accepts are not problems to look at; they are counted on their own.
@@ -1295,16 +1404,8 @@ async function runExplain(given: string, place: Place, env: CliEnv): Promise<Exi
   showWarnings(env, loaded.value.warnings);
   showNotes(env, loaded.value.notes);
   const known = ruleIds(loaded.value.plugins);
-  const renames = renamesOf(loaded.value.plugins);
-  const renamed = known.includes(given) ? undefined : renamedRule(renames, given);
-  if (renamed !== undefined && known.includes(renamed)) {
-    showWarnings(env, [`\`${given}\` is now \`${renamed}\`; use the new id`]);
-  }
-  const ruleId = renamed !== undefined && known.includes(renamed) ? renamed : given;
-  const text = await explain(loaded.value, ruleId);
-  if (text === undefined) {
-    return fail(env, [unknownRuleMessage(given, known, renames, removedOf(loaded.value.plugins))]);
-  }
+  const text = await explain(loaded.value, given);
+  if (text === undefined) return fail(env, [unknownRuleMessage(given, known)]);
   env.stdout(`${text.trimEnd()}\n`);
   return 0;
 }
@@ -1330,6 +1431,14 @@ async function runPlan(
     cwd,
     rules: { kind: "all" },
     cache: results.cache ?? false,
+    ...engineOptions({
+      flags: command,
+      config: config,
+      cwd: cwd,
+      env,
+      cachedFiles: results.cache?.files.size ?? 0,
+      verbose: false,
+    }),
   });
   const result = checker.check();
   results.save();
@@ -1366,13 +1475,21 @@ async function runNext(
   const enabled = readRollout(config);
   const everything: RuleSelection = { kind: "all" };
   const results = sharedCache(command, cwd, config, env);
-  const raw = check({
+  const raw = createChecker({
     config,
     cwd,
     rules: everything,
     uncapped: true,
-    ...cacheOption(results.cache),
-  });
+    cache: results.cache ?? false,
+    ...engineOptions({
+      flags: command,
+      config: config,
+      cwd: cwd,
+      env,
+      cachedFiles: results.cache?.files.size ?? 0,
+      verbose: false,
+    }),
+  }).check();
   results.save();
   const failures = raw.findings.filter((finding) => finding.kind === "failure");
   if (failures.length > 0) {
@@ -1446,6 +1563,14 @@ async function runDeps(
     cwd,
     rules: { kind: "all" },
     cache: results.cache ?? false,
+    ...engineOptions({
+      flags: command,
+      config: loaded.value,
+      cwd: cwd,
+      env,
+      cachedFiles: results.cache?.files.size ?? 0,
+      verbose: false,
+    }),
   });
   const result = checker.check();
   results.save();
@@ -1487,6 +1612,14 @@ async function runGuarantees(
     rules: { kind: "all" },
     cache: results.cache ?? false,
     uncapped: true,
+    ...engineOptions({
+      flags: command,
+      config: config,
+      cwd: place.project,
+      env,
+      cachedFiles: results.cache?.files.size ?? 0,
+      verbose: false,
+    }),
   });
   const result = checker.check();
   results.save();
@@ -1497,6 +1630,8 @@ async function runGuarantees(
     {
       // An ignore comment hides a finding from `check`, not from the proof.
       ignored: result.ignored ?? [],
+      // A rule turned off where it would say "not checked" leaves the guarantee not proven there.
+      ...(result.silenced === undefined ? {} : { silenced: result.silenced }),
       ...(result.ledger === undefined ? {} : { ledger: result.ledger }),
       ruleOffAt: (ruleId, file) => checker.ruleOffAt(ruleId, file),
     },
@@ -1592,6 +1727,14 @@ async function runPackCommand(
     rules: { kind: "all" },
     cache: results.cache ?? false,
     uncapped: true,
+    ...engineOptions({
+      flags: command,
+      config: config,
+      cwd: place.project,
+      env,
+      cachedFiles: results.cache?.files.size ?? 0,
+      verbose: false,
+    }),
   });
   const result = checker.check();
   results.save();
@@ -1701,13 +1844,13 @@ async function loadForAnalysis(place: Place, env: CliEnv): ReturnType<typeof loa
 
 /** What the config does that may not be expected (`Config.notes`), on stderr. */
 function showNotes(env: CliEnv, notes: readonly string[]): void {
-  if (notes.length === 0) return;
+  if (notes.length === 0 || startedAfterOthers(env)) return;
   env.stderr(`${notes.map((note) => `stateward: info: ${note}`).join("\n")}\n`);
 }
 
 /** What the config should change though it still works (`Config.warnings`), on stderr. */
 function showWarnings(env: CliEnv, warnings: readonly string[]): void {
-  if (warnings.length === 0) return;
+  if (warnings.length === 0 || startedAfterOthers(env)) return;
   env.stderr(`${warnings.map((warning) => `stateward: warning: ${warning}`).join("\n")}\n`);
 }
 
@@ -1791,8 +1934,14 @@ export async function main(argv: readonly string[], env: CliEnv): Promise<ExitCo
       env.stderr(`stateward: ${error.message}\n  = fix: ${error.hint}\n`);
       return 2;
     }
+    if (error instanceof TightMemoryDeclined) {
+      // The note, with the limit to raise it to, was said before the question.
+      env.stderr("stateward: stopped: nothing was checked\n");
+      return 2;
+    }
     if (error instanceof GitError) return fail(env, [error.message]);
     if (
+      error instanceof SettingsError ||
       error instanceof PackageJsonError ||
       error instanceof RolloutError ||
       error instanceof BaselineError

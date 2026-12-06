@@ -79,8 +79,6 @@ rules: { "records/ambiguous-table": "off" } // or "warning"
 rules: { "records/ambiguous-table": ["error", { ignore: ["*_MESSAGES"] }] } // keep some names open
 rules: { "records/ambiguous-table": ["error", { severities: { map: "warning" } }] } // a Map of literal pairs asks as a warning
 \`\`\`
-
-This rule was called \`records/table-type-too-loose\` before 1.2; the old id still works, with a warning.
 `;
 
 /** A use with nothing in the project that adds, changes, removes or passes on a key. */

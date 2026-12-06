@@ -88,15 +88,7 @@ const PACKS = [
     packageName: "@stateward/plugin-typeorm",
     importName: "typeorm",
     description:
-      "TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.",
-    detect: { kind: "chosen" },
-  },
-  {
-    name: "node",
-    packageName: "@stateward/plugin-node",
-    importName: "node",
-    description:
-      "Node and TypeScript backends (experimental): calls that are not given the `AbortSignal` in scope, and external data used as a type without validation.",
+      "TypeORM (experimental): queries that leave their transaction, miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.",
     detect: { kind: "chosen" },
   },
 ] as const satisfies readonly {

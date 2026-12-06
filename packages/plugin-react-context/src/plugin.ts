@@ -19,11 +19,6 @@ export function reactContext(options?: ReactContextOptions) {
   const entries = parseOptions(options);
   return definePlugin({
     name: "react-context",
-    // 1.2.0 moved this rule here from the react pack.
-    renamed: {
-      "react/provider-value-changes-every-render":
-        "react-context/provider-value-changes-every-render",
-    },
     description:
       "Every context reader is under its Provider, defaults are real values, and Provider values keep their identity.",
     rules: {

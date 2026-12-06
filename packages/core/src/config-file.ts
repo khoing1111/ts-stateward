@@ -8,7 +8,7 @@ import type { MessagePort } from "node:worker_threads";
 import { createJiti } from "jiti";
 import { configLocalImports, foreignTypeScriptWarnings } from "./implementation.js";
 import { parseConfig } from "./config.js";
-import { keyLine, quotedIdLine } from "./renamed.js";
+import { keyLine } from "./key-line.js";
 import { RuleDeclarationError, RuleLoadError, RuleReadsError, loadRules } from "./lazy.js";
 import type { Config, ParseResult } from "./types.js";
 import { CONFIG_FILE_NAMES, CONFIG_FILE_PATTERN } from "./vocabulary.js";
@@ -226,14 +226,9 @@ export async function loadConfigFile(
       errors: [`${name} must export the config: export default defineConfig({ ... })`],
     };
   }
-  // The first line that names each old rule id, for the notice that says where to rename it.
   const text = readFileSync(configFile, "utf8");
-  const parsed = parseConfig(
-    exported,
-    path.dirname(configFile),
-    path.basename(configFile),
-    (id) => quotedIdLine(text, id),
-    (name, entry) => keyLine(text, name, entry),
+  const parsed = parseConfig(exported, path.dirname(configFile), (name, entry) =>
+    keyLine(text, name, entry),
   );
   if (!parsed.ok) return { ok: false, errors: parsed.errors.map((e) => `${configFile}: ${e}`) };
   // The rules that are on are loaded now, so a check can run them; the rest never load.

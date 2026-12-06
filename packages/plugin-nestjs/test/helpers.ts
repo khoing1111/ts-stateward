@@ -11,14 +11,10 @@ export function fixture(name: string): string {
 /** The rules on what a handler receives, which the input fixtures are written for. */
 export const INPUT_RULES: readonly string[] = [
   "nestjs/input-type-mismatch",
-  "nestjs/validator-type-mismatch",
   "nestjs/optional-allows-null",
   "nestjs/conversion-gives-wrong-value",
   "nestjs/undeclared-fields-accepted",
 ];
-
-/** The add-on rules the input fixtures are written for, on in every check. */
-const INPUT_ADDONS: readonly string[] = ["nestjs/validator-type-mismatch"];
 
 /**
  * The pack's findings over a fixture project, each held to the message standard; with `only`,
@@ -29,7 +25,7 @@ export function check(
   only?: readonly string[],
   addons: readonly string[] = [],
 ): readonly Finding[] {
-  const { findings } = checkFixture(fixture(name), [nestjs()], {}, [...INPUT_ADDONS, ...addons]);
+  const { findings } = checkFixture(fixture(name), [nestjs()], {}, [...addons]);
   expectMessageStandard(findings);
   return only === undefined ? findings : findings.filter((one) => only.includes(one.ruleId));
 }

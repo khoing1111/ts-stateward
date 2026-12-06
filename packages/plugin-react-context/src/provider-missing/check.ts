@@ -21,7 +21,7 @@ import type {
   UnknownRender,
 } from "./summary.js";
 import { limitNotes, originNote, slotNote, trailNotes, type Note } from "./trail.js";
-import { walkFromEntries, type Arrival, type Site, type WalkResult } from "./walk.js";
+import { walkFromEntries, type Site, type WalkResult } from "./walk.js";
 
 function contextName(graph: Graph, id: string): string {
   return graph.contexts.get(id)?.name ?? id;
@@ -93,8 +93,8 @@ export function entrySites(graph: Graph): Site[] {
 
 /**
  * What the check needs to know about the contexts stated required (`RequiredContext`): which are
- * stated, and, as it reports, which are not proven somewhere. A stated context with no finding is
- * proven, and its run-time checks can go.
+ * stated, and, as it reports, which are not proven somewhere (an error, or a place not checked).
+ * A stated context with neither is proven, and its run-time checks can go.
  */
 type Strict = {
   stated: ReadonlySet<string>;
@@ -141,7 +141,8 @@ function reportMissingProviders(
     const target = graph.components.get(site.target);
     const info = graph.contexts.get(context);
     if (target === undefined || info === undefined) continue;
-    if (matchesName(info.name, strict.ignored)) continue;
+    // `ignore` skips a context that is not stated; a stated one is never silenced (0036).
+    if (!info.stated && matchesName(info.name, strict.ignored)) continue;
     const text = message.missingProvider(site.name, info.name, {
       providers: providersOf(graph, context).filter((name) => name !== site.name),
       declare: info.stated ? null : (info.declare?.call ?? null),
@@ -229,12 +230,13 @@ function reportUnreachable(
     if (stated.length > 0) {
       for (const id of stated) strict.unproven.add(id);
       const names = stated.map((id) => contextName(graph, id)).sort();
-      ctx.report({
+      // Not checked, not an error (0036): where it is rendered cannot be followed.
+      ctx.unknown({
         ...(through === undefined
           ? message.unreachableStated(component.name, names)
           : message.unreachableStatedThroughEscape(component.name, names, through.sink)),
         location: component.loc,
-        related: toRelated(statedNotes(graph, stated)),
+        against: declarationsOf(graph, stated),
       });
     }
     if (guessed.length > 0) {
@@ -249,10 +251,14 @@ function reportUnreachable(
   }
 }
 
-function statedNotes(graph: Graph, ids: readonly string[]): Note[] {
+/**
+ * The declarations of stated contexts, as `ProjectContext.unknown` names them (`against`): a place
+ * not checked for them leaves their guarantee "not checked" there.
+ */
+function declarationsOf(graph: Graph, ids: readonly string[]): Loc[] {
   return ids.flatMap((id) => {
     const info = graph.contexts.get(id);
-    return info === undefined ? [] : [statedNote(info)];
+    return info === undefined ? [] : [toLocation(info.loc)];
   });
 }
 
@@ -277,20 +283,6 @@ function unknownRenders(graph: Graph): PlacedUnknown[] {
     ...graph.entries.flatMap((entry) => placed(null, entry.render)),
     ...graph.unknowns.flatMap((render) => placed(null, render)),
   ];
-}
-
-/** The path from an entry down to the component `owner`: one note per render, from the top. */
-function pathNotes(arrivals: ReadonlyMap<string, Arrival>, owner: string | null): Note[] {
-  const notes: Note[] = [];
-  const seen = new Set<string>();
-  for (let at = owner; at !== null && !seen.has(at);) {
-    seen.add(at);
-    const arrival = arrivals.get(at);
-    if (arrival === undefined) break;
-    notes.unshift({ loc: arrival.site.loc, message: message.notes.rendered(arrival.site.name) });
-    at = arrival.from;
-  }
-  return notes;
 }
 
 /**
@@ -320,7 +312,6 @@ function unprovenAt(
   return [...new Set(candidates)].filter(
     (id) =>
       strict.stated.has(id) &&
-      !matchesName(contextName(graph, id), strict.ignored) &&
       aboveSets.some((above) => !provides(above, id) && !provides(under, id)),
   );
 }
@@ -343,8 +334,9 @@ function unknownMessage(render: UnknownRender): message.Unchecked {
 }
 
 /**
- * Unknown renders of components and of plain functions, each reported once: as an error where a
- * stated context is not proven, else as not checked where a guessed context may be needed.
+ * Unknown renders of components and of plain functions, each reported once as not checked: for
+ * the stated contexts it leaves unproven (named, so their guarantee reads "not checked" there),
+ * else where a guessed context may be needed.
  */
 function reportUnknownRenders(
   graph: Graph,
@@ -367,14 +359,10 @@ function reportUnknownRenders(
     if (unproven.length > 0) {
       for (const id of unproven) strict.unproven.add(id);
       const names = unproven.map((id) => contextName(graph, id)).sort();
-      const related = toRelated([
-        ...limitNotes(pathNotes(walk.arrivals, placed.owner)),
-        ...statedNotes(graph, unproven),
-      ]);
-      ctx.report({
-        ...message.unprovable(unknownMessage(render), names),
+      ctx.unknown({
+        ...message.notCheckedStated(unknownMessage(render), names),
         location: render.loc,
-        related,
+        against: declarationsOf(graph, unproven),
       });
       continue;
     }
@@ -428,7 +416,6 @@ function reportGuards(
   for (const guard of guards) {
     if (!strict.stated.has(guard.context) || strict.unproven.has(guard.context)) continue;
     const name = contextName(graph, guard.context);
-    if (matchesName(name, strict.ignored)) continue;
     ctx.report({
       ...message.guardNotNeeded(guard.hook, name),
       location: toLocation(guard.loc),
@@ -440,9 +427,9 @@ function reportGuards(
 
 /**
  * The project-wide step: needs flow up from reads, Providers remove them, and every render site
- * reachable from an entry point is checked. A context stated required (`RequiredContext`) is
- * proven strictly: every place that is not proven is an error, never "not checked". Pure over the
- * summaries.
+ * reachable from an entry point is checked. For a context stated required (`RequiredContext`), a
+ * missing Provider is an error, and a place that cannot be followed is "not checked" for it (0036):
+ * its guarantee then reads "not checked", never proven. Pure over the summaries.
  */
 export function checkSummaries(
   summaries: ReadonlyMap<string, Summary>,
@@ -466,16 +453,14 @@ export function checkSummaries(
   }
   const sites = [...entrySites(graph), ...configured.sites];
   if (sites.length === 0 && graph.entryCalls.length === 0) {
-    const stated = graph.contextList.filter(
-      (context) => context.stated && !matchesName(context.name, ignored),
-    );
+    const stated = graph.contextList.filter((context) => context.stated);
     const guessed = graph.contextList.filter((context) => !context.stated);
     if (stated.length > 0) {
       for (const context of stated) strict.unproven.add(context.id);
-      ctx.report({
+      ctx.unknown({
         ...message.noEntryPointStated([...new Set(stated.map((context) => context.name))]),
         location: (stated[0] ?? first).loc,
-        related: toRelated(stated.map(statedNote)),
+        against: stated.map((context) => toLocation(context.loc)),
       });
     }
     if (guessed.length > 0) {
@@ -492,5 +477,5 @@ export function checkSummaries(
 }
 
 function emptyWalk(): WalkResult {
-  return { reached: new Set(), missing: [], above: new Map(), arrivals: new Map() };
+  return { reached: new Set(), missing: [], above: new Map() };
 }

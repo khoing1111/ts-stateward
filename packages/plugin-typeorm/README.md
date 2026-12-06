@@ -42,13 +42,11 @@ rules: {
 Add-on rules stay off until you list their add-on:
 
 ```ts
-addons: ["typeorm/lost-update", "typeorm/query-in-loop", "typeorm/unstable-page-order", "typeorm/where-condition-dropped"],
+addons: ["typeorm/lost-update", "typeorm/query-in-loop"],
 ```
 
 - `typeorm/lost-update`: `lost-update`
 - `typeorm/query-in-loop`: `query-in-loop`
-- `typeorm/unstable-page-order`: `unstable-page-order`
-- `typeorm/where-condition-dropped`: `where-condition-dropped`
 
 Every key of the config: [config.md](https://github.com/khoing1111/ts-stateward/blob/main/docs/user/config.md).
 
@@ -69,8 +67,6 @@ Every key of the config: [config.md](https://github.com/khoing1111/ts-stateward/
 | [write-ignores-version-column](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/typeorm/write-ignores-version-column.md) | a write to a versioned entity that does not compare its `@VersionColumn` | A write to an entity with `@VersionColumn` that does not compare the version: a `save` of an entity loaded and changed without a pessimistic write lock, or an `update` whose condition has no version. A stale copy then overwrites newer changes. | Core | error | error |
 | [lost-update](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/typeorm/lost-update.md) | a column read, changed and saved without a lock, which a concurrent save overwrites (heuristic) | A column of an entity loaded without a lock, changed from its loaded value (`account.balance += amount`) and saved: a concurrent request that loaded the same row overwrites the change. | Add-on `lost-update` | warning | warning |
 | [query-in-loop](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/typeorm/query-in-loop.md) | a read query in a loop over another query's rows (N+1 queries) (heuristic) | A read query in a loop over the result of another query, filtered by each item: one query per item (N+1 queries) where one query with `In(…)` or a join would do. | Add-on `query-in-loop` | warning | warning |
-| [unstable-page-order](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/typeorm/unstable-page-order.md) | a paged TypeORM query with no order, or an order that does not end with a unique column | A TypeORM query that returns a page (`take`, `skip`, `limit` or `offset`) with no order, or with an order whose last column is not unique: the database returns rows in no fixed order, so pages can repeat or skip rows. | Add-on `unstable-page-order` | warning | warning |
-| [where-condition-dropped](https://github.com/khoing1111/ts-stateward/blob/main/docs/rules/typeorm/where-condition-dropped.md) | a TypeORM query whose `where` loses a condition when a value is `undefined` or `null`, or has none when an array is empty | A `find` or `findOneBy` whose `where` has a value that can be `undefined` or `null`, or is an array that can be empty: TypeORM drops that condition, so the query matches more rows than written, up to every row of the table. | Add-on `where-condition-dropped` | error | error |
 
 **Core** rules are on in every preset. **Coverage** rules point at code whose types do not say
 enough for stateward to check it; they are info under `recommended` and errors under `strict`.

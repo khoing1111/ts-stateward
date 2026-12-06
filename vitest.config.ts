@@ -12,6 +12,9 @@ import { defineConfig } from "vitest/config";
 const ISOLATED = [
   "packages/language-server/test/memory.test.ts",
   "packages/cli/test/checker-history.test.ts",
+  // Replaces a core module with `vi.mock`: a shared worker may have loaded the real one already.
+  "packages/cli/test/warm-sizing.test.ts",
+  "packages/cli/test/engine-commands.test.ts",
 ];
 
 const EXCLUDED = ["**/node_modules/**", "**/dist/**", "**/fixtures/**"];

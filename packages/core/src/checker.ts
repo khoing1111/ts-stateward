@@ -2,13 +2,12 @@ import type ts from "typescript";
 import { createBackend, toTypeScriptPath } from "./backend/typescript6.js";
 import type { PendingUnit, ProjectUnit } from "./backend/typescript6.js";
 import { displayPath } from "./display-path.js";
-import { MemoryBudgetError, planMemory } from "./memory-plan.js";
-import type { MemoryPlan } from "./memory-plan.js";
+import { MemoryBudgetError, TightMemoryDeclined, planMemory, tightMemory } from "./memory-plan.js";
+import type { MemoryPlan, TightMemory } from "./memory-plan.js";
 import { emptyCache } from "./cache.js";
 import type { ResultCache } from "./cache.js";
 import type { TimingRecorder } from "./timing.js";
 import { reviewFixes, verifyFixSet } from "./fixes.js";
-import { legacyMarkerRewrite } from "./guarantee-markers.js";
 import { ledgerGuarantees } from "./ledger.js";
 import { unlistedGuarantees } from "./stated.js";
 import {
@@ -22,6 +21,10 @@ import {
   runFileRules,
   silentReasons,
 } from "./engine.js";
+import { processHeap } from "./heap-guard.js";
+import type { HeapReader } from "./heap-guard.js";
+import { renewalAsk, reporting } from "./checker-strategy.js";
+import type { CheckerStrategy, GuardRenewal } from "./checker-strategy.js";
 import type { CheckerSlicing, CheckProgress, FilePhase, PhaseRun, UnitSource } from "./engine.js";
 import type {
   CheckResult,
@@ -101,19 +104,42 @@ function pause(): Promise<void> {
 /** A memory budget for `createChecker` (`memory`). */
 export type MemoryBudget = {
   readonly mb: number;
+  /**
+   * `false`: the limit only advises (`tight`); the plan makes no slices and no budget is too
+   * small. The command line uses it for the limit stateward chose itself.
+   */
+  readonly slices?: boolean;
+  /** The memory the machine can give the command (MB), for the limit `tight` suggests. */
+  readonly machineMb?: number;
+  /**
+   * Told before anything is built when the limit is tight (`tightMemory`); `"stop"` ends the
+   * check with `TightMemoryDeclined`.
+   */
+  readonly tight?: (tight: TightMemory) => "continue" | "stop";
   readonly planned?: (plan: Extract<MemoryPlan, { kind: "fits" }>) => void;
 };
 
 /**
- * The slicing the budget's plan asks for (undefined when every project keeps one checker), after
- * telling `planned`; throws `MemoryBudgetError` when the budget is below the plan's floor.
+ * The files per checker the budget's plan asks for in each project (undefined when every project
+ * keeps one checker), after telling `planned`; throws `MemoryBudgetError` when the budget is below
+ * the plan's floor.
  */
-function budgetSlicing(
+function budgetSlices(
   cwd: string,
   memory: MemoryBudget,
   pending: readonly PendingUnit[],
   keepsPrograms: boolean,
-): CheckerSlicing | undefined {
+): ((tsconfig: string) => number | undefined) | undefined {
+  if (memory.tight !== undefined) {
+    const tight = tightMemory({
+      limitMb: memory.mb,
+      projects: pending.map((unit) => ({ tsconfig: unit.tsconfig, size: unit.size() })),
+      keepsPrograms,
+      machineMb: memory.machineMb ?? Number.POSITIVE_INFINITY,
+    });
+    if (tight !== undefined && memory.tight(tight) === "stop") throw new TightMemoryDeclined(tight);
+  }
+  if (memory.slices === false) return undefined;
   const plan = planMemory(
     memory.mb,
     pending.map((unit) => ({ tsconfig: unit.tsconfig, size: unit.size() })),
@@ -128,10 +154,17 @@ function budgetSlicing(
       .filter((project) => project.slices > 1)
       .map((project) => [project.tsconfig, project.filesPerChecker] as const),
   );
-  return perChecker.size === 0
-    ? undefined
-    : { filesPerChecker: (tsconfig) => perChecker.get(tsconfig) };
+  return perChecker.size === 0 ? undefined : (tsconfig) => perChecker.get(tsconfig);
 }
+
+/** How a check chooses when to renew a project's type checker (`CheckerStrategy`). */
+export type CheckerChoice = {
+  readonly strategy: CheckerStrategy;
+  /** The heap the strategy reads; the process's own by default (`processHeap`). */
+  readonly heap?: HeapReader;
+  /** Told of each renewal the heap caused (`check --verbose`). */
+  readonly renewed?: (renewal: GuardRenewal) => void;
+};
 
 /** One config's checker: it keeps its programs between runs, so a later run only redoes what changed. */
 export type Checker = {
@@ -254,6 +287,7 @@ export function createChecker({
   timing,
   retainPrograms,
   slicing,
+  checkers,
   memory,
 }: {
   config: Config;
@@ -284,6 +318,11 @@ export function createChecker({
    * key: for stateward's own tests. Wins over the slicing `memory` plans.
    */
   slicing?: CheckerSlicing;
+  /**
+   * When a project's type checker is renewed (`CheckerStrategy`): for the command line's check.
+   * Left out (the language server), the planned slices alone renew a checker.
+   */
+  checkers?: CheckerChoice;
   /**
    * A memory budget each full check plans for (`memory-plan.ts`): from the size of the programs,
    * before building them, how many files share one type checker. `planned` is told the plan
@@ -328,7 +367,7 @@ export function createChecker({
       const pending = backend.pending(overlays);
       const keepsPrograms = retainPrograms !== false;
       const planned =
-        memory === undefined ? undefined : budgetSlicing(cwd, memory, pending, keepsPrograms);
+        memory === undefined ? undefined : budgetSlices(cwd, memory, pending, keepsPrograms);
       const opened = (): readonly ProjectUnit[] => {
         const units = pending.map((unit) => unit.open());
         timing?.program(performance.now() - started);
@@ -343,7 +382,15 @@ export function createChecker({
           cache === false ? undefined : cache,
           ignores !== false,
           timing,
-          slicing ?? planned,
+          slicing ?? {
+            renewBefore: reporting(
+              renewalAsk(checkers?.strategy ?? { kind: "auto" }, {
+                planned,
+                heap: checkers === undefined ? undefined : (checkers.heap ?? processHeap()),
+              }),
+              checkers?.renewed,
+            ),
+          },
         );
         return filePhase;
       };
@@ -498,7 +545,6 @@ export function createChecker({
     refactors(file, start, end) {
       const found = lookup(file);
       if (found === undefined) return [];
-      const rewrite = legacyMarkerRewrite(found.sourceFile, start, end);
       const offered = [
         ...config.plugins.flatMap(
           (plugin) =>
@@ -510,8 +556,6 @@ export function createChecker({
               projectSummaries: (ruleId) => summaries.get(ruleId)?.(),
             }) ?? [],
         ),
-        // Core reads both marker forms, so it offers the rewrite itself: the markers are no pack's.
-        ...(rewrite === undefined ? [] : [rewrite]),
       ];
       // A finding only to reuse the fix review: it is never reported.
       const findings: Finding[] = offered.map((action) => ({

@@ -38,7 +38,6 @@ export default tseslint.config({
 });
 ```
 
-- The DTO selector finds DTOs by a class name ending in `Dto`. `nestjs/validator-type-mismatch`
-  reports a `!` that does not hold, for example a property `whitelist` strips.
+- The DTO selector finds DTOs by a class name ending in `Dto`.
 - Column names (a `name` on every `@Column`, in snake_case): see the TypeORM pack's notes, which
   use `eslint-plugin-typeorm-typescript`.

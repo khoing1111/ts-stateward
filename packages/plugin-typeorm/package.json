@@ -1,7 +1,7 @@
 {
   "name": "@stateward/plugin-typeorm",
-  "version": "1.3.1",
-  "description": "stateward rules for TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.",
+  "version": "2.0.0",
+  "description": "stateward rules for TypeORM (experimental): queries that leave their transaction, miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.",
   "license": "MIT",
   "repository": {
     "type": "git",

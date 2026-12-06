@@ -3,20 +3,6 @@
 import type { RuleDeclaration } from "@stateward/core";
 
 export const RULES = {
-  "where-condition-dropped": {
-    kind: "project",
-    meta: {
-      description:
-        "A `find` or `findOneBy` whose `where` has a value that can be `undefined` or `null`, or is an array that can be empty: TypeORM drops that condition, so the query matches more rows than written, up to every row of the table.",
-      summary:
-        "a TypeORM query whose `where` loses a condition when a value is `undefined` or `null`, or has none when an array is empty",
-      defaultSeverity: "error",
-      tier: "addon",
-      addon: "where-condition-dropped",
-      offByDefault: { since: "1.3", right: 2, checked: 5 },
-      group: "queries",
-    },
-  },
   "query-outside-transaction": {
     kind: "project",
     meta: {
@@ -48,20 +34,6 @@ export const RULES = {
       defaultSeverity: "warning",
       tier: "core",
       group: "columns",
-    },
-  },
-  "unstable-page-order": {
-    kind: "file",
-    meta: {
-      description:
-        "A TypeORM query that returns a page (`take`, `skip`, `limit` or `offset`) with no order, or with an order whose last column is not unique: the database returns rows in no fixed order, so pages can repeat or skip rows.",
-      summary:
-        "a paged TypeORM query with no order, or an order that does not end with a unique column",
-      defaultSeverity: "warning",
-      tier: "addon",
-      addon: "unstable-page-order",
-      offByDefault: { since: "1.3", right: 4, checked: 15 },
-      group: "queries",
     },
   },
   "limit-counts-joined-rows": {

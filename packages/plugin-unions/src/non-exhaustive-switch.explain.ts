@@ -101,6 +101,4 @@ rules: { "unions/non-exhaustive-switch": "off" } // or "warning"
 rules: { "unions/non-exhaustive-switch": ["error", { ignore: ["*Event"], maxHidden: 3 }] }
 rules: { "unions/non-exhaustive-switch": ["error", { hiddenCases: true }] } // the convention alone
 \`\`\`
-
-Before 1.2 this rule was \`unions/default-hides-cases\`; the old id still works, with a warning.
 `;

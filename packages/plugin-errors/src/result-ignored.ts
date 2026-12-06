@@ -44,7 +44,7 @@ A Result is recognised by its shape, so no library is needed: a union told apart
 - a result that is assigned, returned, passed on, used in a condition or spread;
 - a Result of another shape (an \`Either\` with \`_tag\`, a tuple \`[error, value]\`), unless \`resultTypes\` names it;
 - a result dropped in a callback that returns nothing (\`items.forEach((item) => save(item))\`), or after \`&&\` or \`?.\`;
-- a result stored and never looked at (\`const saved = saveUser(name);\` with \`saved\` unused), and reading \`.value\` without checking \`.ok\`: \`errors/result-unchecked\` looks at those reads.
+- a result stored and never looked at (\`const saved = saveUser(name);\` with \`saved\` unused), or read for its \`.value\` without checking \`.ok\`.
 
 ## Turn it on or off
 
@@ -205,8 +205,6 @@ export const resultIgnored = defineRule({
     defaultSeverity: "error",
     tier: "core",
     group: "callers",
-    // A trigger dropped where its failure goes unseen is said better there (one cause, one message).
-    yieldsTo: ["result-unchecked"],
     options: OPTIONS,
     explain: EXPLAIN,
   },

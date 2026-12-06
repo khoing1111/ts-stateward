@@ -20,7 +20,6 @@ function isFileModel(value: Json): value is FileModel {
 
 const PACK_RULES = [
   RULE_ID,
-  "nestjs/validator-type-mismatch",
   "nestjs/optional-allows-null",
   "nestjs/conversion-gives-wrong-value",
   "nestjs/undeclared-fields-accepted",

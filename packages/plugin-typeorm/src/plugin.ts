@@ -4,11 +4,9 @@ import { RULES } from "./rules.meta.js";
 
 /** Each rule's module, imported the first time the rule is on. */
 const load = {
-  whereConditionDropped: moduleLoader(() => import("./where-condition-dropped.js")),
   queryOutsideTransaction: moduleLoader(() => import("./query-outside-transaction.js")),
   writeIgnoresVersionColumn: moduleLoader(() => import("./write-ignores-version-column.js")),
   timestampWithoutTimeZone: moduleLoader(() => import("./timestamp-without-time-zone.js")),
-  unstablePageOrder: moduleLoader(() => import("./unstable-page-order.js")),
   limitCountsJoinedRows: moduleLoader(() => import("./limit-counts-joined-rows.js")),
   lostUpdate: moduleLoader(() => import("./lost-update.js")),
   upsertWithoutUniqueConstraint: moduleLoader(
@@ -23,13 +21,8 @@ export function typeorm() {
   return definePlugin({
     name: "typeorm",
     description:
-      "TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.",
+      "TypeORM (experimental): queries that leave their transaction, miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data.",
     rules: {
-      "where-condition-dropped": lazyRule(
-        RULES["where-condition-dropped"],
-        load.whereConditionDropped,
-        (module) => module.whereConditionDropped,
-      ),
       "query-outside-transaction": lazyRule(
         RULES["query-outside-transaction"],
         load.queryOutsideTransaction,
@@ -44,11 +37,6 @@ export function typeorm() {
         RULES["timestamp-without-time-zone"],
         load.timestampWithoutTimeZone,
         (module) => module.timestampWithoutTimeZone,
-      ),
-      "unstable-page-order": lazyRule(
-        RULES["unstable-page-order"],
-        load.unstablePageOrder,
-        (module) => module.unstablePageOrder,
       ),
       "limit-counts-joined-rows": lazyRule(
         RULES["limit-counts-joined-rows"],
@@ -78,8 +66,5 @@ export function typeorm() {
       ),
     },
     analyses: { queries },
-    // Removed in R132 (the old id and the id R129 gave it): a value put into SQL text could not be
-    // checked reliably.
-    removed: ["typeorm/sql-built-from-string", "typeorm/convention/sql-built-from-string"],
   });
 }

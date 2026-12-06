@@ -1,8 +1,8 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createBackend } from "../src/backend/typescript6.js";
-import { createChecker, parseConfig } from "../src/internal.js";
-import type { Config, Plugin } from "../src/internal.js";
+import { createChecker, emptyCache, parseConfig, renewEveryFiles } from "../src/internal.js";
+import type { CheckerSlicing, Config, Plugin, RenewalQuestion } from "../src/internal.js";
 import { fixturePath, posix } from "./fixture-path.js";
 import {
   callProbe,
@@ -44,10 +44,39 @@ describe("a new type checker on the same parsed program", () => {
       config,
       cwd: dir,
       cache: false,
-      slicing: { filesPerChecker: () => 1, reversed: true },
+      slicing: { renewBefore: renewEveryFiles(1), reversed: true },
     }).check();
     expect(one.findings.length).toBeGreaterThan(0);
     expect(perFile.findings).toEqual(one.findings);
+  });
+
+  it("counts a file whose inputs are the same as checked when a rule without a kept result runs on it", () => {
+    const cache = emptyCache();
+    const asked: RenewalQuestion[] = [];
+    const recording: CheckerSlicing = {
+      renewBefore: {
+        ask: (question) => {
+          asked.push(question);
+          return undefined;
+        },
+        renewed: () => undefined,
+      },
+    };
+    const run = (config: Config) => {
+      asked.length = 0;
+      createChecker({ config, cwd: dir, cache, slicing: recording }).check();
+      return asked.map(({ fromCache, checkedSince }) => ({ fromCache, checkedSince }));
+    };
+    const calls = configOf([probe({ calls: callProbe })]);
+    const more = configOf([probe({ calls: callProbe, types: typeTextProbe })]);
+    run(calls);
+    // A rule is turned on: every file runs it on the checker, though no file changed.
+    const turnedOn = run(more);
+    expect(turnedOn.length).toBeGreaterThan(1);
+    expect(turnedOn.every(({ fromCache }) => !fromCache)).toBe(true);
+    expect(turnedOn.map(({ checkedSince }) => checkedSince)).toEqual(turnedOn.map((_, i) => i));
+    // Run again: every rule's result is kept.
+    expect(run(more).every(({ fromCache }) => fromCache)).toBe(true);
   });
 
   it("prints a union's members in one order, whatever the checker created first", () => {
@@ -60,7 +89,7 @@ describe("a new type checker on the same parsed program", () => {
       unions,
     );
     if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
-    const messages = (slicing?: { filesPerChecker: () => number; reversed: true }) =>
+    const messages = (slicing?: CheckerSlicing) =>
       createChecker({
         config: parsed.value,
         cwd: unions,
@@ -94,6 +123,6 @@ describe("a new type checker on the same parsed program", () => {
       `probeWide: ${wide.slice(0, 317)}...`,
     ];
     expect(messages()).toEqual(expected);
-    expect(messages({ filesPerChecker: () => 1, reversed: true })).toEqual(expected);
+    expect(messages({ renewBefore: renewEveryFiles(1), reversed: true })).toEqual(expected);
   });
 });

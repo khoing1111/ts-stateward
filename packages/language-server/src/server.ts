@@ -482,6 +482,8 @@ export function startServer(
         proveGuarantees(state.checker.guarantees(), raw.findings, active, {
           // An ignore comment hides a finding from the editor, not from the proof.
           ignored: raw.ignored ?? [],
+          // A rule turned off where it would say "not checked" leaves the guarantee not proven there.
+          ...(raw.silenced === undefined ? {} : { silenced: raw.silenced }),
           ...(raw.ledger === undefined ? {} : { ledger: raw.ledger }),
           ruleOffAt: (ruleId, file) => state.checker.ruleOffAt(ruleId, file),
         }),
@@ -663,7 +665,7 @@ export function startServer(
     });
   };
 
-  /** A warning popup for what the config should change though it still works (old rule ids). */
+  /** A warning popup for what the config should change though it still works. */
   const showWarnings = (warnings: readonly string[]): void => {
     if (warnings.length === 0) return;
     void connection.sendNotification(ShowMessageNotification.type, {

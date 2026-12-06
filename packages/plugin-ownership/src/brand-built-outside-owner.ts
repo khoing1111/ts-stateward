@@ -256,14 +256,13 @@ function isUniqueSymbolKey(name: ts.PropertyName, ctx: FileContext): boolean {
 
 /**
  * `__brand`, `_tag`: a property name that says it is not data. A guarantee marker is not one
- * (`"__guarantee:owned"`, or `__guarantee` in the 1.1.0 form): it states a guarantee
+ * (`"__guarantee:owned"`): it states a guarantee
  * (`RequiredContext<T>`), which is optional and builds no checked value.
  */
 function isTagName(name: ts.PropertyName): boolean {
   return (
     (ts.isIdentifier(name) || ts.isStringLiteral(name)) &&
     name.text.startsWith("_") &&
-    name.text !== "__guarantee" &&
     !name.text.startsWith("__guarantee:")
   );
 }

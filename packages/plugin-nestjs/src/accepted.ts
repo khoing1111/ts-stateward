@@ -139,8 +139,6 @@ export type Accepted =
       nested: boolean;
       /** The numeric enum names `@IsEnum` lets through. */
       names: Atom[];
-      /** Literals a validator rejects although `atoms` hold their kind: `""` under `@IsNotEmpty()`. */
-      rejects: Atom[];
     };
 
 function className(declared: Declared): string {
@@ -238,66 +236,13 @@ export function acceptedOf(field: DtoField, pass: Pass): Accepted {
     optional,
     nested,
     names: intersectionOf(names, checked),
-    rejects,
   };
-}
-
-/** Whether the validators accept some value of `member`: it overlaps them and is not rejected. */
-export function acceptsSome(accepted: Extract<Accepted, { kind: "set" }>, member: Atom): boolean {
-  return (
-    overlaps(accepted.atoms, member) &&
-    !accepted.rejects.some((one) => keyOf(one) === keyOf(member))
-  );
-}
-
-/** One atom in words, for a headline: "any string", `"paid"`, `null`. */
-function phrase(atom: Atom): string {
-  switch (atom.kind) {
-    case "any":
-      return "any value";
-    case "string":
-      return "any string";
-    case "number":
-      return "any number";
-    case "boolean":
-      return "any boolean";
-    case "literal":
-      return `\`${atom.label}\``;
-    case "date":
-      return "any `Date`";
-    case "object":
-      return "any object";
-    case "class":
-      return `a \`${atom.name}\``;
-    case "array":
-      return "an array";
-    case "null":
-      return "`null`";
-    case "undefined":
-      return "`undefined`";
-    default: {
-      const unreachable: never = atom;
-      return unreachable;
-    }
-  }
 }
 
 /** "a, b and c". */
 export function listed(items: readonly string[]): string {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1] ?? ""}`;
-}
-
-/** Atoms in words: "any string", "`undefined` and an array". */
-export function phrased(atoms: readonly Atom[]): string {
-  const kinds = new Set(atoms.map((atom) => atom.kind));
-  if (
-    kinds.has("any") ||
-    (["string", "number", "boolean", "object"] as const).every((kind) => kinds.has(kind))
-  ) {
-    return "any value";
-  }
-  return listed(atoms.map(phrase));
 }
 
 /** One atom as a type, short, for `stateward routes`: `string`, `"paid"`, `Address[]`. */

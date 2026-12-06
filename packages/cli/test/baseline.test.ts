@@ -267,10 +267,8 @@ describe("stateward next --baseline", { timeout: 30_000 }, () => {
 });
 
 describe("a baseline in the first file format", { timeout: 30_000 }, () => {
-  /** Today's findings as the first format wrote them: fingerprints of old headlines. */
   async function writeFirstFormat(): Promise<void> {
     await run(["baseline"]);
-    // One entry per finding: a first-format file could list them so as well as with "count".
     const findings = entries().map((entry, i) => ({
       ruleId: entry.ruleId,
       file: entry.file,
@@ -281,34 +279,22 @@ describe("a baseline in the first file format", { timeout: 30_000 }, () => {
     writeFileSync(baselinePath(), JSON.stringify({ version: 1, findings }));
   }
 
-  it("still accepts every finding, and says once how to refresh it", async () => {
+  it("is not read: `check` stops and says to write the baseline again", async () => {
     await writeFirstFormat();
     const checked = await run(["check"]);
-    expect(checked.code).toBe(0);
-    expect(checked.stdout).toContain("(3 baselined:");
-    expect(checked.stdout.split("written by an older stateward")).toHaveLength(2);
-    expect(checked.stdout).toContain(
-      "your baseline was written by an older stateward; run `stateward baseline` to refresh it (nothing is lost)",
+    expect(checked.code).toBe(2);
+    expect(checked.stdout).not.toContain("baselined");
+    expect(checked.stderr).toContain(
+      "stateward.baseline.json was written by an older stateward, which this one does not read; delete the file and run `stateward baseline` to write it again",
     );
-    const json = await run(["check", "--format", "json"]);
-    expect(json.stderr).toContain("written by an older stateward");
   });
 
-  it("--prune keeps the entries that still match", async () => {
+  it("is written again in the current format once it is deleted", async () => {
     await writeFirstFormat();
-    const pruned = await run(["baseline", "--prune"]);
-    expect(pruned.stdout).toBe("nothing to prune: all 3 baselined findings are still found\n");
-    expect((await run(["check"])).code).toBe(0);
-  });
-
-  it("`stateward baseline` writes it again in the current format", async () => {
-    await writeFirstFormat();
+    rmSync(baselinePath());
     await run(["baseline"]);
     const written: unknown = JSON.parse(readFileSync(baselinePath(), "utf8"));
     expect(written).toMatchObject({ version: 2 });
-    expect(readFileSync(baselinePath(), "utf8")).not.toContain('"legacy"');
-    const checked = await run(["check"]);
-    expect(checked.code).toBe(0);
-    expect(checked.stdout).not.toContain("older stateward");
+    expect((await run(["check"])).code).toBe(0);
   });
 });

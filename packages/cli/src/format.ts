@@ -1,5 +1,4 @@
 import {
-  OUTDATED_BASELINE,
   STRICT_NULLS_REMEDY,
   compareFindings,
   displayPath,
@@ -27,7 +26,7 @@ export type FormatOptions = {
   /** Show at most this many findings, the most severe first; the summary still counts them all. */
   max?: number;
   /** With a baseline: how many findings it accepts (left out of the result) and how many entries are fixed. */
-  baseline?: { baselined: number; fixed: number; outdated?: boolean };
+  baseline?: { baselined: number; fixed: number };
   /** With `--changed` or `--staged`: the summary says how many files it covers and what it left out. */
   scope?: SummaryScope;
   /** The config file, relative to `cwd`, when it is not in that folder: the summary names it. */
@@ -576,7 +575,6 @@ export function formatPretty(result: CheckResult, options: FormatOptions): strin
   const unstated = unstatedLine(result.unstated);
   if (unstated !== undefined) lines.push(unstated);
   lines.push(...notesLines(result.notes, options.cwd));
-  if (options.baseline?.outdated === true) lines.push(OUTDATED_BASELINE, "");
   const fixed = options.baseline?.fixed ?? 0;
   if (fixed > 0) {
     lines.push(

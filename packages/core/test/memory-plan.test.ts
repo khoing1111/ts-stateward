@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  renewEveryFiles,
   MemoryBudgetError,
   createChecker,
   describePlan,
@@ -201,7 +202,7 @@ describe("a check under a memory budget", () => {
           cwd: dir,
           cache: false,
           retainPrograms: false,
-          slicing: { filesPerChecker: () => filesPerChecker },
+          slicing: { renewBefore: renewEveryFiles(filesPerChecker) },
         }).check().findings,
     );
     expect(findings[0]?.length).toBeGreaterThan(0);

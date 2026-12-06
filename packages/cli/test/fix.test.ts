@@ -20,8 +20,9 @@ import type { CliEnv, ExitCode } from "../src/main.js";
 
 const fixtures = fileURLToPath(new URL("fixtures", import.meta.url));
 
-/* The fix fixture: status.ts has two ignore comments and theme.ts one that name a rule by its old
-   id (a safe fix renames each), search.ts has a spinner left on (a warning with no safe fix). */
+/* The fix fixture: status.ts has two ignore comments and theme.ts one that also name a rule that
+   finds nothing (a safe fix takes it out of each), search.ts has a spinner left on (a warning with
+   no safe fix). */
 let work = "";
 
 beforeEach(() => {
@@ -56,64 +57,10 @@ const write = (name: string, text: string): void => {
 };
 
 const LEFT = "1 problem needs a decision (run without --fix to see it)";
-const OLD = "// stateward-ignore unions/default-hides-cases";
+const OLD = "// stateward-ignore unions/non-exhaustive-switch, unions/ambiguous-discriminant";
 const RENAMED = "// stateward-ignore unions/non-exhaustive-switch";
 
 describe("stateward check --fix", { timeout: 60_000 }, () => {
-  it("renames old rule ids in the config, which the notice names with its line", async () => {
-    const configPath = path.join(work, "stateward.config.mjs");
-    writeFileSync(
-      configPath,
-      readFileSync(configPath, "utf8").replace(
-        '  include: ["src/**"],',
-        '  include: ["src/**"],\n  rules: { "records/table-type-too-loose": "warning" },',
-      ),
-    );
-    const checked = await run(["check"]);
-    expect(checked.stderr + checked.stdout).toContain(
-      "`records/table-type-too-loose` is now `records/ambiguous-table`; rename it in stateward.config.mjs:9",
-    );
-    const dry = await run(["check", "--fix", "--dry-run"]);
-    expect(dry.stdout).toContain(
-      "Would rename 1 old rule id in stateward.config.mjs; nothing was written.\n",
-    );
-    expect(dry.stdout).toContain('+  rules: { "records/ambiguous-table": "warning" },');
-    expect(readFileSync(configPath, "utf8")).toContain('"records/table-type-too-loose"');
-    const fixed = await run(["check", "--fix"]);
-    expect(fixed.stdout).toContain("Renamed 1 old rule id in stateward.config.mjs.\n");
-    expect(readFileSync(configPath, "utf8")).toContain(
-      '  rules: { "records/ambiguous-table": "warning" },',
-    );
-    const again = await run(["check"]);
-    expect(again.stderr + again.stdout).not.toContain("is now");
-  });
-
-  it("leaves an old id whose rule moved to a pack the config does not load", async () => {
-    const configPath = path.join(work, "stateward.config.mjs");
-    const moved = '  rules: { "react/provider-value-changes-every-render": "off" },';
-    // The React pack, which the rule moved out of, declares the move (`Plugin.renamed`).
-    writeFileSync(
-      configPath,
-      readFileSync(configPath, "utf8")
-        .replace(
-          'import { unions } from "@stateward/plugin-unions";',
-          'import { unions } from "@stateward/plugin-unions";\nimport { react } from "@stateward/plugin-react";',
-        )
-        .replace(
-          "plugins: [unions(), records(), asyncFlow()],",
-          "plugins: [unions(), records(), asyncFlow(), react()],",
-        )
-        .replace('  include: ["src/**"],', `  include: ["src/**"],\n${moved}`),
-    );
-    const checked = await run(["check"]);
-    expect(checked.stderr + checked.stdout).toContain(
-      "`react/provider-value-changes-every-render` is now `react-context/provider-value-changes-every-render`, in the react-context pack, which the config does not load; add that pack, or remove the line in stateward.config.mjs:10",
-    );
-    const fixed = await run(["check", "--fix"]);
-    expect(fixed.stdout).not.toContain("old rule id");
-    expect(readFileSync(configPath, "utf8")).toContain(moved);
-  });
-
   it("applies the safe fixes only and says what is left", async () => {
     const search = read("search.ts");
     const fixed = await run(["check", "--fix"]);
@@ -170,11 +117,12 @@ describe("stateward check --fix", { timeout: 60_000 }, () => {
     expect({ status: read("status.ts"), theme: read("theme.ts") }).toEqual(before);
   });
 
-  it("fixes only the rule or group asked for, and the ignore comments", async () => {
+  it("fixes only the rule or group asked for", async () => {
     const search = read("search.ts");
+    // The comments' extra rule did not run, so its comment is not judged: nothing to fix.
     const only = await run(["check", "--fix", "--rule", "unions/non-exhaustive-switch"]);
-    expect(only.stdout).toBe("Fixed 3 problems in 2 files; nothing is left.\n");
-    expect(read("theme.ts")).toContain(RENAMED);
+    expect(only.stdout).toBe("No problems.\n");
+    expect(read("theme.ts")).toContain(OLD);
     const group = await run(["check", "--fix", "--group", "async/failures"]);
     expect(group.stdout).toBe(`Nothing to fix without review; ${LEFT}.\n`);
     expect(read("search.ts")).toBe(search);
@@ -401,7 +349,9 @@ describe("stateward check: fixes are tried first", { timeout: 60_000 }, () => {
     );
     expect(theme).toMatchObject({
       ruleId: "stateward/ignore",
-      fixes: [{ title: "Change to `unions/non-exhaustive-switch`", verified: true }],
+      fixes: [
+        { title: "Remove `unions/ambiguous-discriminant` from the ignore comment", verified: true },
+      ],
       rejected: [],
     });
   });

@@ -1,3 +1,4 @@
+import type { CheckerSetting } from "./checker-strategy.js";
 import type ts from "typescript";
 import type { GroupConfigsOf, RuleConfigsOf } from "./options.js";
 import type { PRESETS, RULE_TIERS } from "./vocabulary.js";
@@ -115,6 +116,11 @@ export type Finding =
        * absent when no guarantee is known for it.
        */
       guarantees?: readonly string[];
+      /**
+       * What the rule's claim rests on, as data a reader or a tool can check again without the
+       * rule (`ReportProblem.evidence`): the state model's certificate, for one rule.
+       */
+      evidence?: Json;
     }
   /**
    * Analysis could not decide: always reported, never silent. `hint` says what would make it
@@ -354,8 +360,24 @@ export type RuleMeta<S extends OptionSpecs = OptionSpecs, G extends string = str
 /** One member of a finite literal union; `label` is how TypeScript prints it, e.g. `Color.Red`. */
 export type Literal = { value: string | number | boolean | null | undefined; label: string };
 
-/** A type that is one of TypeScript's own, read from the type's flags (`TypeQueries.builtinTypeOf`). */
-export type BuiltinType = "any" | "unknown" | "never" | "void" | "undefined" | "null";
+/**
+ * One kind of value an expression's type holds (`TypeQueries.valueKindsOf`). `text` is the members
+ * of the type the kind stands for, as TypeScript prints them (`string`, `User[] | null[]`,
+ * `User | Error`).
+ */
+export type ValueKind =
+  | { kind: "literal"; literal: Literal }
+  | { kind: "string"; text: string }
+  | { kind: "array"; canBeEmpty: boolean; text: string }
+  | { kind: "other"; text: string };
+
+/**
+ * A type that is one of TypeScript's own, read from the type's flags (`TypeQueries.builtinTypeOf`).
+ * `unresolved` is the type of a name that does not resolve (a missing package or generated file),
+ * which TypeScript reads as `any`; `any` is an `any` written or inferred.
+ */
+export type BuiltinType =
+  "any" | "unresolved" | "unknown" | "never" | "void" | "undefined" | "null";
 
 /**
  * A test that narrows a reference by the kind of value it holds rather than by a literal:
@@ -601,6 +623,11 @@ export type AliasRef = { readonly name: string; readonly file: string; readonly 
 export type TypeQueries = {
   /** Aliases (imports, re-exports) are resolved to the original declaration. */
   symbolAt(node: ts.Node): SymbolRef | undefined;
+  /**
+   * The symbol of the value a name reads: for the name of a shorthand property (`{ setOn }`), the
+   * variable it reads, where `symbolAt` gives the property; otherwise what `symbolAt` gives.
+   */
+  valueSymbolAt(node: ts.Node): SymbolRef | undefined;
   declarationOf(symbol: SymbolRef): { file: string; node: ts.Node } | undefined;
   /** In the checked set: not node_modules, not .d.ts, not excluded. */
   isOwnFile(file: string): boolean;
@@ -736,15 +763,13 @@ export type TypeQueries = {
   uniqueSymbolKeyFiles(node: ts.Node): readonly string[];
   /**
    * The guarantees a type states: one name per optional `"__guarantee:<name>"` property
-   * (`Context<T> & { readonly "__guarantee:required-context"?: true }`), and the string literals of
-   * an optional `__guarantee` property (the 1.1.0 form, `{ readonly __guarantee?: "owned" }`),
-   * sorted. Traits combine by intersection: `Owned<Opaque<string, "Id">>` gives both. The type is
+   * (`Context<T> & { readonly "__guarantee:required-context"?: true }`), sorted. Traits combine by intersection: `Owned<Opaque<string, "Id">>` gives both. The type is
    * the one of an expression or type node, or the declared type of a symbol (a variable's type, a
    * type alias's type), resolved through aliases, generics and re-exports. A type parameter is
    * widened to its constraint; `null` and `undefined` members are left out, and every other member
-   * of a union must state a guarantee for it to count. A required marker property, or a 1.1.0
-   * `__guarantee` that is not string literals, states none (that is a brand, not a guarantee). The
-   * names mean nothing to core; each plugin reads its own.
+   * of a union must state a guarantee for it to count. A required marker property
+   * states none (that is a brand, not a guarantee). The names mean nothing to core; each plugin
+   * reads its own.
    */
   guaranteesOf(target: ts.Node | SymbolRef): readonly string[];
   /**
@@ -908,6 +933,11 @@ export type TypeQueries = {
    */
   isAssignableWithoutNullish(from: ts.Node, to: ts.Node): boolean;
   /**
+   * Whether the type of `from` (an expression) is assignable to the type of `to` (an expression or
+   * a declaration's name). False when `from` is `any` or `unknown`, which prove nothing.
+   */
+  isAssignableTo(from: ts.Node, to: ts.Node): boolean;
+  /**
    * Whether a value of `output`, and `undefined` too when `orUndefined`, is assignable to the
    * declared type of `target` (a declaration's name). `output` is a type node, read awaited (a
    * `Promise<T>` gives `T`), or one of TypeScript's own types by name; `"array"` is an array of any
@@ -965,7 +995,8 @@ export type TypeQueries = {
    * Which of TypeScript's own types the type of an expression, or the type a type node names, is,
    * read from the type's flags, not its text (`type Nothing = void` is `void`); undefined for any
    * other type, a union included. `"awaited"` reads what awaiting it gives (`Promise<void>` is
-   * `void`).
+   * `void`). A type that does not resolve is `unresolved`, not `any`, and so is a union with one
+   * (`TIssue | undefined` when `TIssue` is missing).
    */
   builtinTypeOf(node: ts.Node, read: "as-is" | "awaited"): BuiltinType | undefined;
   /**
@@ -1111,6 +1142,14 @@ export type TypeQueries = {
    * with a required element (`[T, ...T[]]`). Undefined when the type is anything else.
    */
   arrayCanBeEmpty(node: ts.Node): boolean | undefined;
+  /**
+   * The members of an expression's type, as the kinds of value it can hold (a type parameter
+   * widened to its constraint), for a pack that splits a state's values into classes: each literal
+   * (`true`, `"idle"`, `null`, `undefined`), a string, an array or tuple (with whether it can be
+   * empty), or any other value. Sorted, so the order does not depend on what TypeScript checked
+   * first. `"unknown"` for `any`, `unknown` and a type the checker could not resolve.
+   */
+  valueKindsOf(node: ts.Node): readonly ValueKind[] | "unknown";
   /**
    * Whether a property read, an element read or a destructured property runs no code and cannot
    * throw, as far as the declared types say: the member is declared a property (never an accessor)
@@ -1408,6 +1447,8 @@ export type ReportProblem = {
    * table a lookup reads): with `RuleMeta.yieldsTo`, one cause gives one message.
    */
   about?: ts.Node;
+  /** What the claim rests on, as JSON that can be checked again without the rule (`Finding.evidence`). */
+  evidence?: Json;
 };
 
 /**
@@ -1441,12 +1482,6 @@ export type FunctionFacts = {
   readonly catches?: readonly string[];
   /** For a NestJS guard class of the package: whether it authenticates the request. */
   readonly authenticates?: boolean;
-  /**
-   * The value comes from outside the program and is not checked: the result of a call of the
-   * function (`Redis.get`), or the value of the property (`AxiosResponse.data`). Read like a
-   * `JSON.parse` result by `node/external-data-not-validated`.
-   */
-  readonly external?: true;
   /**
    * For an error class of the package: the class it extends, as the package exports it
    * (`TypeORMError`) or a platform error (`Error`), so a reader can follow its parents
@@ -1560,7 +1595,8 @@ export type FactSource = "config" | "shipped" | "unknown";
 /**
  * What a `facts` key names in a program (`TypeQueries.factTarget`): the declarations of the
  * symbol it resolves to; `no-module` when its module does not resolve from the project;
- * `no-name` when the module has no such name.
+ * `no-name` when the module has no such name; `deferred` when the key goes below a type
+ * TypeScript has not resolved (`at` is the name of that type), whose members cannot be listed.
  *
  * `declarations` holds what the key states on any call. A class or package key also names the
  * methods a class inherits: those are in `throughReceiver`, each with the class declarations its
@@ -1574,7 +1610,8 @@ export type FactTarget =
       readonly throughReceiver: ReadonlyMap<ts.Node, ReadonlySet<ts.Node>>;
     }
   | { readonly kind: "no-module" }
-  | { readonly kind: "no-name" };
+  | { readonly kind: "no-name" }
+  | { readonly kind: "deferred"; readonly at: string };
 
 /**
  * How a plugin knows the functions of one package the project calls, for `stateward deps`: each
@@ -2063,19 +2100,6 @@ export type Plugin = {
    * is loaded, unless the config's own `exclude` leaves out one of `defaults.exclude`.
    */
   defaultExclude?: readonly string[];
-  /**
-   * Rule ids a release renamed, to the id the rule has now:
-   * `{ "unions/default-hides-cases": "unions/non-exhaustive-switch" }`. A rule that moved to
-   * another pack is listed by both packs. A config, an ignore comment, the rollout file and the
-   * baseline that use the old id still work, with a warning that says what to rename.
-   */
-  renamed?: Readonly<Record<string, string>>;
-  /**
-   * Rule ids a release removed, with the add-ons of the same id that turned them on:
-   * `["errors/narrow-try"]`. A config, an ignore comment, the rollout file and the baseline that
-   * still name one keep working: the entry has no effect, and a warning says to delete it.
-   */
-  removed?: readonly string[];
 };
 
 /** A plugin that keeps its literal name and rule keys, as `definePlugin` returns it. */
@@ -2089,8 +2113,6 @@ export type PluginOf<N extends string, R extends Readonly<Record<string, PluginR
   reports?: Readonly<Record<string, PluginReport>>;
   analyses?: Readonly<Record<string, PluginAnalysis>>;
   defaultExclude?: readonly string[];
-  renamed?: Readonly<Record<string, string>>;
-  removed?: readonly string[];
 };
 
 /** Every rule id ("<plugin>/<rule key>") a plugin type offers; any string pair for a wide `Plugin`. */
@@ -2188,8 +2210,8 @@ export type Config = {
   overrides: readonly ConfigOverride[];
   ignores: IgnoreOptions;
   /**
-   * What the config should change though it still works: an old rule, group or add-on id, or a
-   * removed one (`renamed.ts`), one line each. Empty for most configs; the CLI and the editor show them.
+   * What the config should change though it still works, one line each. Empty for most configs;
+   * the CLI and the editor show them.
    */
   warnings: readonly string[];
   /**
@@ -2211,6 +2233,20 @@ export type Config = {
    * extension does not read it.
    */
   maxMemory: number | undefined;
+  /**
+   * When a project's type checker is renewed (`CheckerStrategy`): `"auto"` (the default) follows
+   * the memory plan and the live heap, `"one"` keeps one checker per project (fastest, needs the
+   * most memory), `{ files: 500 }` starts a new one every 500 files, `{ heapShare: 0.6 }` starts a
+   * new one when the heap holds that share of its limit. The findings are the same whichever is
+   * chosen. `--slices` and `STATEWARD_SLICES` win over it. The editor extension does not read it.
+   */
+  slices: CheckerSetting | undefined;
+  /**
+   * How many more processes a check that runs out of memory may start, from 0 (stop at the first)
+   * to 9; undefined means 4. A start after the first only happens while the one before saved new
+   * files. `--restarts` and `STATEWARD_RESTARTS` win over it.
+   */
+  restarts: number | undefined;
 };
 
 export type UnknownsSetting = "info" | "warning" | "off";

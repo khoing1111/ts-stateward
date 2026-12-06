@@ -97,7 +97,7 @@ describe("nestjs/guard-ignores-class-decorator", () => {
     ]);
   });
 
-  it("loads a config whose facts still say what a guard `reads`, with one warning that it was removed (R132)", () => {
+  it("does not read a `reads` fact: it is an unknown fact", () => {
     const parsed = parseConfig(
       {
         plugins: [nestjs()],
@@ -109,12 +109,8 @@ describe("nestjs/guard-ignores-class-decorator", () => {
       },
       dir,
     );
-    if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
-    expect(parsed.value.facts["@acme/nest-kit"]).toEqual({
-      KitRolesGuard: { authenticates: true },
-    });
-    expect(parsed.value.warnings).toEqual([
-      'facts["@acme/nest-kit"]["KitRolesGuard"].reads was removed and has no effect: a guard from a package is not checked, so what it reads is not needed',
+    expect(parsed.ok ? [] : parsed.errors).toEqual([
+      expect.stringContaining('facts["@acme/nest-kit"]["KitRolesGuard"]: unknown fact "reads"'),
     ]);
   });
 

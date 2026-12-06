@@ -140,6 +140,7 @@ describe("the reference ledger", { timeout: 120_000 }, () => {
           activeRuleIds(config, { kind: "configured" }),
           {
             ignored: raw.ignored ?? [],
+            ...(raw.silenced === undefined ? {} : { silenced: raw.silenced }),
             ledger: ledgerOf(raw),
             ruleOffAt: (ruleId, file) => checker.ruleOffAt(ruleId, file),
           },

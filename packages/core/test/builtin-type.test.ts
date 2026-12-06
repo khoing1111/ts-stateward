@@ -44,7 +44,7 @@ const builtinProbe: FileRule = {
 };
 
 describe("TypeQueries.builtinTypeOf and canBeFalse", () => {
-  it("read the type's flags, for an expression and for a type node, whatever the type is named", () => {
+  it("read the type's flags, for an expression and for a type node, whatever the type is named, and tell a type that does not resolve from `any`", () => {
     writeFileSync(
       path.join(dir, "tsconfig.json"),
       '{ "include": ["*.ts"], "compilerOptions": { "strict": true } }\n',
@@ -61,12 +61,17 @@ describe("TypeQueries.builtinTypeOf and canBeFalse", () => {
         "declare const n: null;",
         "declare const o: never_;",
         "declare const f: string | false;",
-        "export const all = [fail(), p, b, t, n, o, f];",
+        "declare const a: any;",
+        "// @ts-expect-error: the package is missing on purpose",
+        'import type { Missing } from "missing-package";',
+        "declare const m: Missing | undefined;",
+        "export const all = [fail(), p, b, t, n, o, f, a, m];",
         "export type T<X> = X;",
         "export type A = T<Nothing>;",
         "export type B = T<Promise<never>>;",
         "export type C = T<never_>;",
         "export type D = T<void | string>;",
+        "export type E = T<Missing>;",
         "",
       ].join("\n"),
     );
@@ -79,10 +84,13 @@ describe("TypeQueries.builtinTypeOf and canBeFalse", () => {
       "n: null null -",
       "o: - - -",
       "f: - - false",
+      "a: any any false",
+      "m: unresolved unresolved false",
       "Nothing: void void",
       "Promise<never>: - never",
       "never_: - -",
       "void | string: - -",
+      "Missing: unresolved unresolved",
     ]);
   });
 });

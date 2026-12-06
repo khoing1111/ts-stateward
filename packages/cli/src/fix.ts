@@ -84,11 +84,6 @@ function safeFixes(findings: readonly Finding[]): Candidate[] {
   return found;
 }
 
-/** The number of findings that have a safe fix: what `--fix` would try. */
-export function countFixable(findings: readonly Finding[]): number {
-  return safeFixes(findings).length;
-}
-
 /**
  * Chooses the fixes to apply, like the editor's fix-all (language-server/fix-all.ts): every fix
  * marked safe goes in whole or not at all. It is left out when it edits a file outside the project

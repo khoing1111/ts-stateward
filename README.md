@@ -32,8 +32,9 @@ let it. In VS Code, an error against a guarantee shows the steps that lead to it
 **Intentional.** Intent is written in plain TypeScript, such as a union, a `satisfies` check of the
 cases a `default` allows, or a loader that takes an `AbortSignal`. For a promise such as "this context always
 has a Provider" or "only this module changes the cart", a small type in the project
-(`RequiredContext`, `Owned`) states it, and stateward proves every use; what it cannot prove is an
-error. The developer decides what to state and what to change.
+(`RequiredContext`, `Owned`) states it, and stateward proves every use; a use that breaks it is an
+error, and a place it cannot follow is "not checked". The developer decides what to state and what
+to change.
 
 **Your code, checked reliably.** stateward checks the code you own, where it can read every path.
 Code you do not own, such as a package or the runtime, is known only by what it promises: its types,
@@ -215,13 +216,12 @@ Rules come in packs, each its own package. Turn on the ones that fit your app.
 | [records](docs/packs/records.md) | Lookup tables and records keyed by a union have every key, once, under a type that names them. | `@stateward/plugin-records` | 4 |
 | [async](docs/packs/async.md) | An async failure is never lost: handlers catch their own, and state set before an await is set again when it fails. | `@stateward/plugin-async` | 2 |
 | [react-context](docs/packs/react-context.md) | Every context reader is under its Provider, defaults are real values, and Provider values keep their identity. | `@stateward/plugin-react-context` | 5 |
-| [errors](docs/packs/errors.md) | Errors are handled where they can happen: none ignored, none replaced in `finally`, no `Result` dropped. | `@stateward/plugin-errors` | 8 |
+| [errors](docs/packs/errors.md) | Errors are handled where they can happen: none ignored, none replaced in `finally`, no `Result` dropped. | `@stateward/plugin-errors` | 6 |
 | [ownership](docs/packs/ownership.md) | One owner per piece of shared state and per brand: others call the owner's functions. | `@stateward/plugin-ownership` | 2 |
 | [reducers](docs/packs/reducers.md) | A reducer reaches every state it declares and can leave every state it enters. | `@stateward/plugin-reducers` | 3 |
-| [react](docs/packs/react.md) | Values that effects and memoized components depend on keep their identity; effects do not copy state, loop, leak or race; state updates see the latest state; flags do not stand in for one state. | `@stateward/plugin-react` | 9 |
-| [nestjs](docs/packs/nestjs.md) | NestJS (experimental): what handlers receive and send, guards, provider scopes and config reads, checked against their types. | `@stateward/plugin-nestjs` | 14 |
-| [typeorm](docs/packs/typeorm.md) | TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data. | `@stateward/plugin-typeorm` | 11 |
-| [node](docs/packs/node.md) | Node and TypeScript backends (experimental): calls that are not given the `AbortSignal` in scope, and external data used as a type without validation. | `@stateward/plugin-node` | 2 |
+| [react](docs/packs/react.md) | Values that effects and memoized components depend on keep their identity; effects do not copy state, loop, leak or race; state updates see the latest state; flags do not stand in for one state. | `@stateward/plugin-react` | 10 |
+| [nestjs](docs/packs/nestjs.md) | NestJS (experimental): what handlers receive and send, guards, provider scopes and config reads, checked against their types. | `@stateward/plugin-nestjs` | 13 |
+| [typeorm](docs/packs/typeorm.md) | TypeORM (experimental): queries that leave their transaction, miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data. | `@stateward/plugin-typeorm` | 9 |
 
 <!-- /generated:packs -->
 
@@ -289,10 +289,8 @@ Errors are handled where they can happen: none ignored, none replaced in `finall
 | [must-handle-error](docs/rules/errors/must-handle-error.md) | a call that can throw an error marked `@mustHandle`, with no code that handles or passes it on | An error marked `@mustHandle` needs a decision at each call, such as a message to the user; a call that neither catches it nor passes it on lets it reach the top. | Core | error | error |
 | [result-ignored](docs/rules/errors/result-ignored.md) | a `Result` dropped as a statement, after `void` or after `await` | A `Result` dropped as a statement discards its error, so a failed call looks the same as a successful one. | Core | error | error |
 | [throws-doc-mismatch](docs/rules/errors/throws-doc-mismatch.md) | a `@throws` tag that lists an error the function cannot throw, or misses one it can | Callers decide what to catch from `@throws`: a class it omits reaches them unhandled, and a class listed in excess asks them to handle a case that cannot happen. | Core | error | error |
-| [result-unchecked](docs/rules/errors/result-unchecked.md) | a call that fails in its value (an RTK Query trigger, a Result) used as if it had worked (heuristic) | A call that returns its failure instead of throwing never reaches the `catch`; without a check, the code after it runs as if the call worked. | Add-on `result-unchecked` | warning | warning |
 | [catch-misses-error](docs/rules/errors/catch-misses-error.md) | a `catch` that branches on error classes but misses one its `try` can throw | An error class the `try` can throw and the `catch` does not test goes to the generic branch, or is ignored; a branch for it, or a rethrow, handles it explicitly. | Core | error | error |
 | [finally-can-throw](docs/rules/errors/finally-can-throw.md) | a `finally` that calls something that can throw and replace the original error | An error thrown in `finally` replaces the error that was already thrown, so the report names the cleanup instead of the original cause. | Core | error | error |
-| [catch-hides-unexpected](docs/rules/errors/catch-hides-unexpected.md) | a `catch` that handles some error classes with `instanceof` and ignores the rest | A `catch` that tests some error classes and has no last branch ignores every other error, bugs included; rethrowing the rest keeps them visible. | Add-on `catch-hides-unexpected` | error | error |
 | [render-throw-without-boundary](docs/rules/errors/render-throw-without-boundary.md) | a component that can throw a known error while rendering, with no error boundary above it | An error thrown while rendering, with no error boundary above the component, unmounts the whole React tree and leaves a blank page. | Core | warning | warning |
 
 ### [ownership](docs/packs/ownership.md)
@@ -329,6 +327,7 @@ Values that effects and memoized components depend on keep their identity; effec
 | [convention/index-key-on-reordered-list](docs/rules/react/convention/index-key-on-reordered-list.md) | `key={index}` on a list that is filtered, sorted or added to at the front (heuristic) | With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item. | Convention | warning | warning |
 | [closure-reads-stale-state](docs/rules/react/closure-reads-stale-state.md) | a timer, listener or callback that sets state from a value captured in an old render | A timer or listener created in an earlier render reads the state of that render; setting state from it overwrites newer values, which an updater avoids. | Core | warning | warning |
 | [state-copies-prop](docs/rules/react/state-copies-prop.md) | a state copied from a prop and kept in sync by an effect | A state that copies a prop, kept in sync by an effect, differs from the prop for one render after each change and can overwrite what the user typed. | Core | warning | warning |
+| [convention/combine-states-to-eliminate-invalid-state](docs/rules/react/convention/combine-states-to-eliminate-invalid-state.md) | `useState` values set only in some combinations, which one state would hold | Two or more `useState` values of one component that the code only ever sets in some combinations: one state would hold exactly those combinations. | Convention | info | info |
 
 ### [nestjs](docs/packs/nestjs.md)
 
@@ -343,7 +342,6 @@ NestJS (experimental): what handlers receive and send, guards, provider scopes a
 | [input-type-mismatch](docs/rules/nestjs/input-type-mismatch.md) | a NestJS handler parameter whose declared type differs from what Nest passes | A NestJS handler parameter whose declared type differs from the value Nest passes: a string for a `number`, a body no pipe validates. | Core | error | error |
 | [optional-allows-null](docs/rules/nestjs/optional-allows-null.md) | `@IsOptional()` allows `null` for a property whose type does not include it | `@IsOptional()` on a property of a JSON body DTO whose type does not include `null`: `@IsOptional()` allows `null`. | Core | warning | warning |
 | [undeclared-fields-accepted](docs/rules/nestjs/undeclared-fields-accepted.md) | a `ValidationPipe` without `whitelist` | A `ValidationPipe` without `whitelist` that reads DTOs: a request can carry fields the DTO does not declare, and the handler gets them. | Core | error | error |
-| [validator-type-mismatch](docs/rules/nestjs/validator-type-mismatch.md) | a DTO property whose validators accept more than its type | A DTO property whose class-validator decorators accept values its type does not allow: `@IsString()` on `"draft" \| "paid"`, a property with no validator, a nested object without `@Type`. | Add-on `validator-type-mismatch` | error | error |
 | [shutdown-hooks-not-enabled](docs/rules/nestjs/shutdown-hooks-not-enabled.md) | an app with shutdown hooks that does not call `enableShutdownHooks()` | A NestJS app whose providers or modules have `onModuleDestroy`, `beforeApplicationShutdown` or `onApplicationShutdown`, and that does not call `enableShutdownHooks()`: on SIGTERM those hooks never run. | Core | error | error |
 | [singleton-becomes-request-scoped](docs/rules/nestjs/singleton-becomes-request-scoped.md) | a provider that must be a singleton made request-scoped by a dependency | A NestJS provider that must be a singleton (a Passport strategy, a class with `@Cron`, a gateway before NestJS 12, a class with lifecycle hooks, or one declared `Scope.DEFAULT`) that a request-scoped dependency makes request-scoped. | Core | error | error |
 | [stateful-singleton](docs/rules/nestjs/stateful-singleton.md) | a singleton provider whose methods keep state between calls | A NestJS provider that is one instance for all requests and whose methods keep state between calls: they set a field, change a collection the class creates, or write a module variable. | Add-on `stateful-singleton` | warning | warning |
@@ -353,7 +351,7 @@ NestJS (experimental): what handlers receive and send, guards, provider scopes a
 
 ### [typeorm](docs/packs/typeorm.md)
 
-TypeORM (experimental): queries that lose a condition or leave their transaction, unstable or miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data. Package: `@stateward/plugin-typeorm`.
+TypeORM (experimental): queries that leave their transaction, miscounted pages, lost updates, unchecked version columns, upserts without a unique constraint, unloaded relations, N+1 queries, and schema settings that lose data. Package: `@stateward/plugin-typeorm`.
 
 | Rule | What it finds | Details | Kind | `recommended` | `strict` |
 | --- | --- | --- | --- | --- | --- |
@@ -366,17 +364,6 @@ TypeORM (experimental): queries that lose a condition or leave their transaction
 | [write-ignores-version-column](docs/rules/typeorm/write-ignores-version-column.md) | a write to a versioned entity that does not compare its `@VersionColumn` | A write to an entity with `@VersionColumn` that does not compare the version: a `save` of an entity loaded and changed without a pessimistic write lock, or an `update` whose condition has no version. A stale copy then overwrites newer changes. | Core | error | error |
 | [lost-update](docs/rules/typeorm/lost-update.md) | a column read, changed and saved without a lock, which a concurrent save overwrites (heuristic) | A column of an entity loaded without a lock, changed from its loaded value (`account.balance += amount`) and saved: a concurrent request that loaded the same row overwrites the change. | Add-on `lost-update` | warning | warning |
 | [query-in-loop](docs/rules/typeorm/query-in-loop.md) | a read query in a loop over another query's rows (N+1 queries) (heuristic) | A read query in a loop over the result of another query, filtered by each item: one query per item (N+1 queries) where one query with `In(…)` or a join would do. | Add-on `query-in-loop` | warning | warning |
-| [unstable-page-order](docs/rules/typeorm/unstable-page-order.md) | a paged TypeORM query with no order, or an order that does not end with a unique column | A TypeORM query that returns a page (`take`, `skip`, `limit` or `offset`) with no order, or with an order whose last column is not unique: the database returns rows in no fixed order, so pages can repeat or skip rows. | Add-on `unstable-page-order` | warning | warning |
-| [where-condition-dropped](docs/rules/typeorm/where-condition-dropped.md) | a TypeORM query whose `where` loses a condition when a value is `undefined` or `null`, or has none when an array is empty | A `find` or `findOneBy` whose `where` has a value that can be `undefined` or `null`, or is an array that can be empty: TypeORM drops that condition, so the query matches more rows than written, up to every row of the table. | Add-on `where-condition-dropped` | error | error |
-
-### [node](docs/packs/node.md)
-
-Node and TypeScript backends (experimental): calls that are not given the `AbortSignal` in scope, and external data used as a type without validation. Package: `@stateward/plugin-node`.
-
-| Rule | What it finds | Details | Kind | `recommended` | `strict` |
-| --- | --- | --- | --- | --- | --- |
-| [abort-signal-not-passed](docs/rules/node/abort-signal-not-passed.md) | a call that accepts an `AbortSignal` and is not given the one in scope | A function that has an `AbortSignal` calls a function that accepts one without passing it: cancelling the function does not stop that call. | Add-on `abort-signal-not-passed` | warning | warning |
-| [external-data-not-validated](docs/rules/node/external-data-not-validated.md) | external data used as a type without validation | External data (`JSON.parse`, a `fetch` response's `json()`, `process.env`, and package values the config's `facts` state as `external`) used as a type without a type guard, an assertion function or a parser: nothing checks it when the program runs. By default only type assertions are reported. | Add-on `external-data-not-validated` | warning | warning |
 
 <!-- /generated:rules -->
 

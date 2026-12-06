@@ -1,9 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import ts from "typescript";
-import { afterEach, describe, expect, it } from "vitest";
-import { applyBaseline, check, parseConfig, readBaseline, ruleSetting } from "../src/internal.js";
+import { describe, expect, it } from "vitest";
+import { parseConfig, ruleSetting } from "../src/internal.js";
 import type { Config, Plugin, Rule, RuleInfo } from "../src/internal.js";
 
 /*
@@ -66,7 +63,6 @@ const pack: Plugin = {
       }
     }),
   },
-  renamed: { "db/sql-text": `db/${CONVENTION}` },
 };
 
 function configOf(extra: Record<string, unknown> = {}): Config {
@@ -111,14 +107,6 @@ describe("a convention rule", () => {
     });
     expect(settingOf(config, CONVENTION, "/w/src/sql/a.ts")).toBe("warning");
     expect(settingOf(config, CONVENTION, "/w/src/b.ts")).toBe("off");
-  });
-
-  it("keeps working under the id it had before, with the rename notice", () => {
-    const config = configOf({ rules: { "db/sql-text": "error" } });
-    expect(config.rules).toEqual({ [`db/${CONVENTION}`]: "error" });
-    expect(config.warnings).toEqual([
-      "`db/sql-text` is now `db/convention/sql-text`; rename it in your config",
-    ]);
   });
 
   it("has an id that says so, and only it does", () => {
@@ -213,64 +201,5 @@ describe("`conventions` in the config", () => {
     expect(configOf().conventions).toBe(false);
     const broken = parseConfig({ plugins: [pack], conventions: "yes" }, "/w");
     expect(broken.ok ? [] : broken.errors).toEqual(["conventions must be true or false"]);
-  });
-});
-
-describe("a convention rule under the id it had before", () => {
-  let dir = "";
-  afterEach(() => {
-    if (dir !== "") rmSync(dir, { recursive: true, force: true });
-    dir = "";
-  });
-
-  function project(code: string): string {
-    dir = mkdtempSync(path.join(tmpdir(), "stateward-conventions-"));
-    writeFileSync(
-      path.join(dir, "tsconfig.json"),
-      JSON.stringify({
-        compilerOptions: { strict: true, module: "NodeNext", noEmit: true, types: [] },
-        include: ["*.ts"],
-      }),
-    );
-    writeFileSync(path.join(dir, "a.ts"), code);
-    return dir;
-  }
-
-  function on(cwd: string): Config {
-    const parsed = parseConfig({ plugins: [pack], preset: "recommended", conventions: true }, cwd);
-    if (!parsed.ok) throw new ConventionsTestError(parsed.errors.join("\n"));
-    return parsed.value;
-  }
-
-  it("is still covered by an ignore comment, which offers the new id", () => {
-    const cwd = project("// stateward-ignore db/sql-text: fixed text\nexport const a = 1;\n");
-    const result = check({ config: on(cwd), cwd });
-    expect(result.ignored?.map((entry) => entry.finding.ruleId)).toEqual([`db/${CONVENTION}`]);
-    expect(result.findings.map((one) => (one.kind === "problem" ? one.message : ""))).toEqual([
-      "`db/sql-text` is now `db/convention/sql-text`; rename it in this ignore",
-    ]);
-  });
-
-  it("matches a baseline entry written under the old id, by rule, file and count", () => {
-    const cwd = project("export const a = 1;\n");
-    const config = on(cwd);
-    const result = check({ config, cwd });
-    expect(result.findings).toHaveLength(1);
-    const old = {
-      ruleId: "db/sql-text",
-      file: "a.ts",
-      fingerprint: "5f0c1e2d3a4b6c7d",
-      message: "m",
-    };
-    writeFileSync(
-      path.join(cwd, "stateward.baseline.json"),
-      JSON.stringify({ version: 2, findings: [old] }),
-    );
-    const view = applyBaseline(readBaseline(config), result, {
-      configDir: cwd,
-      readText: (file) => readFileSync(file, "utf8"),
-      ran: new Set([`db/${CONVENTION}`]),
-    });
-    expect([view.fresh.findings, view.baselined.length]).toEqual([[], 1]);
   });
 });

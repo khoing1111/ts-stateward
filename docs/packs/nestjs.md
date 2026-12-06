@@ -25,7 +25,6 @@ Each rule's page has its options and what it does not catch. One rule or a whole
 | [input-type-mismatch](../rules/nestjs/input-type-mismatch.md) | a NestJS handler parameter whose declared type differs from what Nest passes | A NestJS handler parameter whose declared type differs from the value Nest passes: a string for a `number`, a body no pipe validates. | Core | error | error |
 | [optional-allows-null](../rules/nestjs/optional-allows-null.md) | `@IsOptional()` allows `null` for a property whose type does not include it | `@IsOptional()` on a property of a JSON body DTO whose type does not include `null`: `@IsOptional()` allows `null`. | Core | warning | warning |
 | [undeclared-fields-accepted](../rules/nestjs/undeclared-fields-accepted.md) | a `ValidationPipe` without `whitelist` | A `ValidationPipe` without `whitelist` that reads DTOs: a request can carry fields the DTO does not declare, and the handler gets them. | Core | error | error |
-| [validator-type-mismatch](../rules/nestjs/validator-type-mismatch.md) | a DTO property whose validators accept more than its type | A DTO property whose class-validator decorators accept values its type does not allow: `@IsString()` on `"draft" \| "paid"`, a property with no validator, a nested object without `@Type`. | Add-on `validator-type-mismatch` | error | error |
 | [shutdown-hooks-not-enabled](../rules/nestjs/shutdown-hooks-not-enabled.md) | an app with shutdown hooks that does not call `enableShutdownHooks()` | A NestJS app whose providers or modules have `onModuleDestroy`, `beforeApplicationShutdown` or `onApplicationShutdown`, and that does not call `enableShutdownHooks()`: on SIGTERM those hooks never run. | Core | error | error |
 | [singleton-becomes-request-scoped](../rules/nestjs/singleton-becomes-request-scoped.md) | a provider that must be a singleton made request-scoped by a dependency | A NestJS provider that must be a singleton (a Passport strategy, a class with `@Cron`, a gateway before NestJS 12, a class with lifecycle hooks, or one declared `Scope.DEFAULT`) that a request-scoped dependency makes request-scoped. | Core | error | error |
 | [stateful-singleton](../rules/nestjs/stateful-singleton.md) | a singleton provider whose methods keep state between calls | A NestJS provider that is one instance for all requests and whose methods keep state between calls: they set a field, change a collection the class creates, or write a module variable. | Add-on `stateful-singleton` | warning | warning |
@@ -214,29 +213,6 @@ Fix: add `whitelist: true`; add `forbidNonWhitelisted: true` to reject such requ
 
 Core rule: error under `recommended` and `strict`. Group: `nestjs/input`.
 
-## [validator-type-mismatch](../rules/nestjs/validator-type-mismatch.md)
-
-A DTO property whose class-validator decorators accept values its type does not allow: `@IsString()` on `"draft" | "paid"`, a property with no validator, a nested object without `@Type`.
-
-```ts
-// …
-export class CreateInvoiceDto {
-  @IsString()
-  status!: "draft" | "paid";
-
-  note!: string;
-}
-// …
-```
-
-```text
-error[nestjs/validator-type-mismatch]: `status` accepts any string, but its type is `"draft" | "paid"`
-```
-
-Fix: use the validator that accepts exactly the type, and give every property one.
-
-Add-on rule, off until you list `nestjs/validator-type-mismatch` in `addons`; then error under `recommended` and `strict`. Group: `nestjs/input`.
-
 ## [shutdown-hooks-not-enabled](../rules/nestjs/shutdown-hooks-not-enabled.md)
 
 A NestJS app whose providers or modules have `onModuleDestroy`, `beforeApplicationShutdown` or `onApplicationShutdown`, and that does not call `enableShutdownHooks()`: on SIGTERM those hooks never run.
@@ -389,7 +365,6 @@ List an add-on in `addons` to turn on its rules: `addons: ["nestjs/<add-on>"]`.
 - `nestjs/delete-returns-404`: `delete-returns-404`
 - `nestjs/error-becomes-500`: `error-becomes-500`
 - `nestjs/stateful-singleton`: `stateful-singleton`
-- `nestjs/validator-type-mismatch`: `validator-type-mismatch`
 
 ## Coding standards that ESLint checks
 
@@ -431,7 +406,6 @@ export default tseslint.config({
 });
 ```
 
-- The DTO selector finds DTOs by a class name ending in `Dto`. `nestjs/validator-type-mismatch`
-  reports a `!` that does not hold, for example a property `whitelist` strips.
+- The DTO selector finds DTOs by a class name ending in `Dto`.
 - Column names (a `name` on every `@Column`, in snake_case): see the TypeORM pack's notes, which
   use `eslint-plugin-typeorm-typescript`.

@@ -6,7 +6,6 @@ import { loadAllRules } from "@stateward/core/internal";
 import { asyncFlow } from "./packages/plugin-async/src/index.js";
 import { errors } from "./packages/plugin-errors/src/index.js";
 import { nestjs } from "./packages/plugin-nestjs/src/index.js";
-import { node } from "./packages/plugin-node/src/index.js";
 import { ownership } from "./packages/plugin-ownership/src/index.js";
 import { react } from "./packages/plugin-react/src/index.js";
 import { reactContext } from "./packages/plugin-react-context/src/index.js";
@@ -19,7 +18,6 @@ await loadAllRules([
   asyncFlow(),
   errors(),
   nestjs(),
-  node(),
   ownership(),
   react(),
   reactContext(),

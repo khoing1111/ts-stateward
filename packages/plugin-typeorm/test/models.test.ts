@@ -17,48 +17,6 @@ describe("typeorm: MongoDB code", () => {
   });
 });
 
-describe("typeorm: the entity from the type argument's symbol", () => {
-  it("reads the entity of a custom and a generic repository, and guesses no key for an interface", () => {
-    expect(all("models-entity")).toEqual([
-      {
-        rule: "typeorm/unstable-page-order",
-        kind: "problem",
-        file: "queries.ts",
-        at: "take",
-        message:
-          "`take` without `order` returns rows in no fixed order, so pages can repeat or skip rows",
-        hint: 'add `order`, ending with a unique column: `order: { uuid: "DESC" }`',
-      },
-      {
-        rule: "typeorm/unstable-page-order",
-        kind: "problem",
-        file: "queries.ts",
-        at: "name",
-        message:
-          "the page order ends with `name`, which is not unique, so rows with the same value can repeat across pages",
-        hint: 'add the primary key last: `order: { name: "ASC", uuid: "ASC" }`',
-      },
-      {
-        rule: "typeorm/unstable-page-order",
-        kind: "problem",
-        file: "queries.ts",
-        at: "take",
-        message:
-          "`take` without `order` returns rows in no fixed order, so pages can repeat or skip rows",
-        hint: "add `order`, ending with a unique column such as the primary key",
-      },
-      {
-        rule: "typeorm/unstable-page-order",
-        kind: "unknown",
-        file: "queries.ts",
-        at: "name",
-        message: "not checked: whether `name` is unique: the columns of `Shape` cannot be read",
-        hint: "declare the entity in the project with literal decorator options",
-      },
-    ]);
-  });
-});
-
 describe("typeorm: one driver per data source", () => {
   it("judges each entity by the driver of the data source that lists it", () => {
     expect(all("models-sources")).toEqual([

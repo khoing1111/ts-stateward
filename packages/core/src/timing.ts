@@ -1,5 +1,5 @@
-import { getHeapStatistics, setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
+import { getHeapStatistics } from "node:v8";
+import { fullCollection } from "./heap-guard.js";
 import type { TypeQueries } from "./types.js";
 
 /**
@@ -65,6 +65,8 @@ export type RunTiming = {
   readonly otherMs: number;
   /** The second pass's time (not part of the check's result), when there was one. */
   readonly secondPassMs: number | undefined;
+  /** The type checkers each project used (a project whose files all came from the cache used none). */
+  readonly checkers: readonly { readonly tsconfig: string; readonly count: number }[];
   readonly rules: readonly RuleCost[];
 };
 
@@ -100,6 +102,8 @@ export type TimingRecorder = {
    * the largest over the projects kept (`RunTiming.liveHeapBytes`).
    */
   filesDone(): void;
+  /** A project's file phase used `1 + renewals` type checkers (none when every file came from the cache). */
+  checkers(tsconfig: string, renewals: number, checkedFiles: number): void;
   /** Runs `run` as a project rule's check and records its cost. */
   projectSide<T>(ruleId: string, run: () => T): T;
   /** `types` with the time of every question added to the rule that is running. */
@@ -109,27 +113,6 @@ export type TimingRecorder = {
   /** The costs so far, with the run's total measured up to now. */
   result(): RunTiming;
 };
-
-/**
- * A function that runs a full garbage collection, or undefined when none can be had. Node gives
- * one only to a process started with `--expose-gc`; the flag set now takes effect for a new
- * context, which hands out its `gc`, and is unset again. Asked for only under `--timing`.
- */
-function fullCollection(): (() => void) | undefined {
-  try {
-    setFlagsFromString("--expose-gc");
-    const found: unknown = runInNewContext("gc");
-    // Back as it was: later contexts of the process get no `gc`.
-    setFlagsFromString("--no-expose-gc");
-    if (typeof found !== "function") return undefined;
-    return () => {
-      Reflect.apply(found, undefined, []);
-    };
-  } catch {
-    // A runtime without V8 flags: the live heap is not measured.
-    return undefined;
-  }
-}
 
 /**
  * The recorder holds one record per rule and a few totals, whatever the size of the project: a
@@ -147,6 +130,7 @@ export function createTimingRecorder({
   let fingerprintMs = 0;
   let ledgerMs = 0;
   let liveHeapBytes: number | undefined;
+  const checkersByProject: { tsconfig: string; count: number }[] = [];
   /** The type time of the rule that is running; undefined between rules. */
   let current: Mutable | undefined;
 
@@ -218,6 +202,9 @@ export function createTimingRecorder({
       liveHeapBytes = Math.max(liveHeapBytes ?? 0, getHeapStatistics().used_heap_size);
       started += performance.now() - at;
     },
+    checkers(tsconfig, renewals, checkedFiles) {
+      checkersByProject.push({ tsconfig, count: checkedFiles === 0 ? 0 : 1 + renewals });
+    },
     projectSide(ruleId, run) {
       return measure(costOf(ruleId, "project"), "projectMs", run);
     },
@@ -274,6 +261,7 @@ export function createTimingRecorder({
         ledgerMs,
         otherMs: Math.max(0, totalMs - programMs - fingerprintMs - ledgerMs - ruleMs),
         secondPassMs: secondPass ? warmMs : undefined,
+        checkers: [...checkersByProject],
         rules: costs,
       };
     },

@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import type { Finding, RuleConfig } from "@stateward/core";
+import { createChecker, parseConfig, type Finding, type RuleConfig } from "@stateward/core";
 import { checkFixture, expectMessageStandard } from "@stateward/core/testing";
 import { reactContext } from "../src/index.js";
 
@@ -17,6 +17,21 @@ function check(dir: string, rules: Record<string, RuleConfig> = {}): readonly Fi
   const { findings } = checkFixture(dir, [reactContext()], rules);
   expectMessageStandard(findings);
   return findings.filter((finding) => finding.ruleId === RULE);
+}
+
+/**
+ * The places `stateward guarantees` lists as not checked for a stated context, by their reason,
+ * from a full check of `dir`.
+ */
+function uncheckedReasons(dir: string, name: string): string[] {
+  const parsed = parseConfig({ plugins: [reactContext()], preset: "recommended" }, dir);
+  if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+  const checker = createChecker({ config: parsed.value, cwd: dir, cache: false });
+  checker.check();
+  return checker
+    .guarantees()
+    .filter((one) => one.name === name)
+    .flatMap((one) => (one.unchecked ?? []).map((place) => place.reason));
 }
 
 /** The parts of a finding a message test compares. */
@@ -201,17 +216,6 @@ const STABLE: Shown[] = [
   },
   {
     rule: "react-context/provider-value-changes-every-render",
-    severity: "error",
-    file: "Actions.tsx",
-    at: "useActions()",
-    message:
-      "`ActionsContext` is stated `Stable`, but its value comes from `useActions()`, a hook of the project that stateward does not follow",
-    hint: "one of\n- build the value in the Provider's component from setters, a `dispatch`, refs, module constants, or `useMemo` over them\n- or remove `Stable` from the type of `ActionsContext`, if its value is meant to change",
-    notes: [STATED_NOTE],
-    fixes: [],
-  },
-  {
-    rule: "react-context/provider-value-changes-every-render",
     severity: "warning",
     file: "Actions.tsx",
     at: "{ add: noop, clear: noop }",
@@ -285,6 +289,41 @@ describe("react-context/provider-value-changes-every-render", () => {
     expect(shown(dir, check(dir))).toEqual([...STABLE, ...STORE].map(withCompiler));
   });
 
+  it("leaves the result of a hook of the project not checked, never an error (Q25)", () => {
+    const stable = fixture("stable");
+    const dir = mkdtempSync(path.join(fileURLToPath(new URL(".", import.meta.url)), ".hook-"));
+    try {
+      cpSync(path.join(stable, "tsconfig.json"), path.join(dir, "tsconfig.json"));
+      cpSync(path.join(stable, "guarantees.ts"), path.join(dir, "guarantees.ts"));
+      writeFileSync(
+        path.join(dir, "Actions.tsx"),
+        [
+          'import { createContext, useState, type Context, type ReactNode } from "react";',
+          'import type { Stable } from "./guarantees.js";',
+          "",
+          "type Actions = { add: (item: string) => void };",
+          "export const ActionsContext: Context<Actions | null> & Stable = createContext<Actions | null>(null);",
+          "",
+          "function useActions(): Actions {",
+          "  const [actions] = useState<Actions>(() => ({ add: () => undefined }));",
+          "  return actions;",
+          "}",
+          "",
+          "export function ActionsProvider({ children }: { children: ReactNode }) {",
+          "  return <ActionsContext.Provider value={useActions()}>{children}</ActionsContext.Provider>;",
+          "}",
+          "",
+        ].join("\n"),
+      );
+      expect(check(dir)).toEqual([]);
+      expect(uncheckedReasons(dir, "ActionsContext")).toEqual([
+        "`useActions()` is a hook of the project whose result is not followed: build the value in the Provider's component from setters, a `dispatch`, refs, module constants, or `useMemo` over them",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads the React Compiler from the config, never from package.json; a context stated Stable is proven from the code", () => {
     const dir = fixture("compiled");
     const messages = (rules: Record<string, RuleConfig> = {}): string[][] =>
@@ -348,10 +387,14 @@ describe("react-context/provider-value-changes-every-render: what a package's do
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("takes `useDispatch()` as stable on the react-redux versions whose documentation says so, and on no other", () => {
-    expect(check(project("9.1.2"))).toEqual([]);
-    expect(check(project("6.0.1")).map((finding) => finding.message)).toEqual([
-      "`DispatchContext` is stated `Stable`, but its value comes from `useDispatch()`, a package's hook not documented as stable",
+  it("takes `useDispatch()` as stable on the react-redux versions whose documentation says so; on any other it is not checked, never an error (Q25)", () => {
+    const documented = project("9.1.2");
+    expect(check(documented)).toEqual([]);
+    expect(uncheckedReasons(documented, "DispatchContext")).toEqual([]);
+    const older = project("6.0.1");
+    expect(check(older)).toEqual([]);
+    expect(uncheckedReasons(older, "DispatchContext")).toEqual([
+      "`useDispatch()` is a package's hook whose documentation does not say it keeps its identity: build the value in the Provider's component from setters, a `dispatch`, refs, module constants, or `useMemo` over them",
     ]);
   });
 });

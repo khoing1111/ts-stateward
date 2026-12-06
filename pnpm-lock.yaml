@@ -81,9 +81,6 @@ importers:
       '@stateward/plugin-nestjs':
         specifier: workspace:*
         version: link:../plugin-nestjs
-      '@stateward/plugin-node':
-        specifier: workspace:*
-        version: link:../plugin-node
       '@stateward/plugin-ownership':
         specifier: workspace:*
         version: link:../plugin-ownership
@@ -231,12 +228,6 @@ importers:
       typeorm:
         specifier: 0.3.17
         version: 0.3.17
-
-  packages/plugin-node:
-    dependencies:
-      '@stateward/core':
-        specifier: workspace:*
-        version: link:../core
 
   packages/plugin-ownership:
     dependencies:

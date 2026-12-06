@@ -53,7 +53,6 @@ The add-ons, which are off by default:
 
 | Add-on rule                                                                                            | Right                | Notes                                                                                                                         |
 | ------------------------------------------------------------------------------------------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| A `try` that also catches bugs in the lines after the risky call (`errors/narrow-try`)                 | 32 of 44 (7 unclear) | The message sometimes names a toast instead of the request                                                                    |
 | A slow response that can overwrite a newer one, from a call that takes no signal (`react/effect-race`) | 6 of 6 (1 unclear)   | Measured again for 1.1.0 on these projects and two more apps; a call that takes an `AbortSignal` is now proven, on by default |
 
 Removed in 1.1 after these measurements: `errors/catch-without-intent` (0 of 31 right on these

@@ -5,7 +5,7 @@
 import ts from "@stateward/core/typescript";
 import type { FileContext, Location } from "@stateward/core";
 import { DATA_SOURCE_CLASSES, DATA_SOURCE_FUNCTIONS, DRIVERS } from "./facts.js";
-import type { DriverFact, WhereSetting } from "./facts.js";
+import type { DriverFact } from "./facts.js";
 import {
   calleeName,
   declaredAs,
@@ -392,13 +392,4 @@ export function driverOfEntity(model: SourceModel, entity: string | undefined): 
     };
   }
   return { kind: "read", type, fact, location: first.location };
-}
-
-/** A setting of `invalidWhereValuesBehavior` as written, or the version's default. */
-export function whereSetting(
-  written: string | null,
-  fallback: WhereSetting,
-): WhereSetting | "unread" {
-  if (written === null) return fallback;
-  return written === "ignore" || written === "throw" || written === "sql-null" ? written : "unread";
 }

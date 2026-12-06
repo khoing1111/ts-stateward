@@ -1,6 +1,7 @@
 import path from "node:path";
 import type ts from "typescript";
 import { readRollout } from "./rollout.js";
+import type { RenewalPolicy } from "./checker-strategy.js";
 import { missingAnalysis, readTarget } from "./analyses.js";
 import {
   analysisKey,
@@ -32,7 +33,6 @@ import type { FactKeyCheck } from "./package-facts.js";
 import { factsGate } from "./facts-versions.js";
 import type { FactsGate } from "./facts-versions.js";
 import { defaults, packExcludes } from "./config.js";
-import { removedOf, renamesOf } from "./renamed.js";
 import picomatch from "picomatch";
 import { isGlob } from "./tsconfigs.js";
 import type { ProjectUnit } from "./backend/typescript6.js";
@@ -311,8 +311,6 @@ function ignoreScope(config: Config, ran: readonly ActiveRule[]): IgnoreScope {
     known,
     ran: new Set([SYNTAX_RULE_ID, IMPORTS_RULE_ID, ...ran.map((entry) => entry.id)]),
     options: config.ignores,
-    renames: renamesOf(config.plugins),
-    removed: removedOf(config.plugins),
     offOptions: offOptionsOf(ran),
   };
 }
@@ -694,6 +692,7 @@ function problemFinding(
     /** The declarations it is against (`ReportProblem.against` as a node or a symbol). */
     guarantees?: readonly string[];
     about?: Location;
+    evidence?: Json;
   },
 ): Finding | undefined {
   const linked = problem.guarantees !== undefined && problem.guarantees.length > 0;
@@ -723,6 +722,7 @@ function problemFinding(
     ...(problem.about === undefined ? {} : { about: problem.about }),
     ...(against ? { against: true as const } : {}),
     ...(linked ? { guarantees: problem.guarantees } : {}),
+    ...(problem.evidence === undefined ? {} : { evidence: problem.evidence }),
   };
 }
 
@@ -785,6 +785,7 @@ function fileContext(
         ...(problem.against === true ? { against: true as const } : {}),
         guarantees: declarationsAgainst(problem.against, types),
         ...(problem.about === undefined ? {} : { about: nodeLocation(problem.about) }),
+        ...(problem.evidence === undefined ? {} : { evidence: problem.evidence }),
       });
       if (finding !== undefined) findings.push(finding);
     },
@@ -1111,14 +1112,12 @@ export function drain<T>(steps: Generator<CheckProgress, T, undefined>): T {
 }
 
 /**
- * How many own files of a project share one type checker: after that many files the project
- * starts a new checker on the same parsed program (`ProjectUnit.renewChecker`), so what the old
- * one computed can be collected. The slices follow the file list, so the same input gives the same
- * slices.
+ * When a project starts a new type checker on the same parsed program (`ProjectUnit.renewChecker`),
+ * so what the old one computed can be collected: a `CheckerStrategy`'s question.
  */
 export type CheckerSlicing = {
-  /** Files per checker in the project of `tsconfig`; undefined keeps one checker for the project. */
-  readonly filesPerChecker: (tsconfig: string) => number | undefined;
+  /** Asked before each file of a project: renew its checker first? (`checker-strategy.ts`) */
+  readonly renewBefore: RenewalPolicy;
   /**
    * For tests only: the projects and their files in reverse order, to show that what a rule
    * reports on a file does not depend on what the checker answered before.
@@ -1234,10 +1233,19 @@ function* filePhaseSteps(
       timing === undefined ? source.open() : timed(timing, "program", () => source.open());
     if (source.built === undefined) total += unit.files.length;
     fileCount += unit.files.length;
-    const perChecker = slicing?.filesPerChecker(unit.tsconfig);
+    /** Own files checked (not taken from the cache) since this project's checker started. */
+    let checkedByChecker = 0;
+    /** The checkers the project used after its first: those `renewChecker` started. */
+    let renewals = 0;
+    /** Own files checked in all, not taken from the cache. */
+    let checkedTotal = 0;
+    const renew = (): void => {
+      if (unit.renewChecker()) renewals += 1;
+      checkedByChecker = 0;
+      slicing?.renewBefore.renewed(unit.tsconfig);
+    };
     const files = slicing?.reversed === true ? [...unit.files].reverse() : unit.files;
     for (const [at, file] of files.entries()) {
-      if (perChecker !== undefined && at > 0 && at % perChecker === 0) unit.renewChecker();
       if (testFiles !== undefined) {
         const relative = path.relative(cwd, file).split(path.sep).join("/");
         const hit = testFiles.find((entry) => entry.matches(relative));
@@ -1258,6 +1266,24 @@ function* filePhaseSteps(
         readsHold(unit, before.reads)
           ? before
           : undefined;
+      // A file whose inputs are the same still runs, on the checker, each rule with no result
+      // kept (one turned on, or its options changed): only a file every rule reuses asks nothing.
+      const fromCache =
+        holding !== undefined && sets.forFile(file).every((entry) => holding.rules.has(entry.key));
+      if (
+        slicing?.renewBefore.ask({
+          tsconfig: unit.tsconfig,
+          position: at,
+          checkedSince: checkedByChecker,
+          fromCache,
+        }) !== undefined
+      ) {
+        renew();
+      }
+      if (!fromCache) {
+        checkedByChecker += 1;
+        checkedTotal += 1;
+      }
       const reusable = holding?.rules;
       // Results of rules that did not run this time stay while the file's inputs are the same,
       // and while a recent run used their rule (`pruneUnused`).
@@ -1412,6 +1438,7 @@ function* filePhaseSteps(
     // Everything the run needs of this program, asked before it is let go.
     opened.push(unitNotes(unit, rules, config.facts));
     timing?.filesDone();
+    timing?.checkers(unit.tsconfig, renewals, checkedTotal);
     source.release();
   }
   if (slicing?.reversed === true) opened.reverse();

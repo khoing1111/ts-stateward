@@ -41,9 +41,6 @@
       "path": "../../plugin-nestjs"
     },
     {
-      "path": "../../plugin-node"
-    },
-    {
       "path": "../../plugin-typeorm"
     }
   ]

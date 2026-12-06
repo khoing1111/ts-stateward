@@ -669,6 +669,8 @@ export function parseFinding(value: unknown): Finding | undefined {
   if (findingKind !== undefined && typeof findingKind !== "string") return undefined;
   const about = value.about === undefined ? undefined : parseLocation(value.about);
   if (value.about !== undefined && about === undefined) return undefined;
+  const { evidence } = value;
+  if (evidence !== undefined && !isJson(evidence)) return undefined;
   return {
     kind,
     ruleId,
@@ -682,6 +684,7 @@ export function parseFinding(value: unknown): Finding | undefined {
     ...(about === undefined ? {} : { about }),
     ...(value.against === true ? { against: true as const } : {}),
     ...(guarantees === undefined ? {} : { guarantees }),
+    ...(evidence === undefined ? {} : { evidence }),
   };
 }
 

@@ -117,8 +117,6 @@ rules: { "unions/non-exhaustive-switch": ["error", { ignore: ["*Event"], maxHidd
 rules: { "unions/non-exhaustive-switch": ["error", { hiddenCases: true }] } // the convention alone
 ```
 
-Before 1.2 this rule was `unions/default-hides-cases`; the old id still works, with a warning.
-
 Options, set as `rules: { "unions/non-exhaustive-switch": ["error", { … }] }`:
 
 | Option | Type | Default | What it does |

@@ -33,7 +33,6 @@ export { classIdOf, declaredPackageOf, isPlatformDeclaration, packageNameOf } fr
 export {
   callFactOf,
   declarationFactOf,
-  externalFactOf,
   factKeyOf,
   factLineOf,
   factLineText,
@@ -187,3 +186,55 @@ export type {
   UnknownsSetting,
   UserConfig,
 } from "./types.js";
+// The state model: a scope's state as variables, classes and moments; the
+// reachable set, its relations and ranked candidates; and the certificate a small kernel re-checks.
+// Library-free: a pack builds the model from the code.
+export { analyzeStateModel, STATE_MODEL_DEFAULTS } from "./state-model/analyze.js";
+export { buildCertificate } from "./state-model/certificate.js";
+export { checkCandidateTable, checkCertificate } from "./state-model/kernel.js";
+
+export type {
+  CandidateInput,
+  Certificate,
+  CertificateClaim,
+  CertificateMoment,
+  CertificateRelations,
+  KernelCheck,
+  KernelFailure,
+  KernelResult,
+  Basis,
+  Candidate,
+  CandidateCase,
+  CandidateCost,
+  CandidateTable,
+  CheckedGroup,
+  ContradictingWrite,
+  Dependency,
+  Exclusion,
+  GroupResult,
+  GuardCondition,
+  InitialMoment,
+  Moment,
+  MomentEnd,
+  MomentLabel,
+  NotCheckedGroup,
+  OpenReason,
+  OpenVariable,
+  ReadGuard,
+  Relations,
+  StateAnalysis,
+  StateClass,
+  StateModel,
+  StateModelOptions,
+  StateRead,
+  StateReads,
+  StateTuple,
+  StateVariable,
+  StateWrite,
+  WriteSite,
+  WriteTrust,
+  WrittenValue,
+} from "./state-model/types.js";
+// `// stateward-check <rule>` above a declaration: a rule that reads only marked code asks here.
+export { checkedRulesAt } from "./ignores.js";
+export type { ValueKind } from "./types.js";

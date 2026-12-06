@@ -11,9 +11,8 @@ describe("ownership", () => {
       "brand-built-outside-owner",
     ]);
     expect(Object.keys(plugin.editor ?? {})).toEqual(["guarantees"]);
-    // Behaviour removed by R132: the rule `resource-not-released` and the release facts of this pack.
+    // Behaviour removed by R132: the release facts of this pack.
     expect(plugin.facts).toBeUndefined();
-    expect(plugin.removed).toEqual(["ownership/resource-not-released"]);
     expect(plugin.description).toBe(
       "One owner per piece of shared state and per brand: others call the owner's functions.",
     );

@@ -23,10 +23,8 @@ It publishes `errors/throws` for the rules of other packs to read: see [read wha
 | [must-handle-error](../rules/errors/must-handle-error.md) | a call that can throw an error marked `@mustHandle`, with no code that handles or passes it on | An error marked `@mustHandle` needs a decision at each call, such as a message to the user; a call that neither catches it nor passes it on lets it reach the top. | Core | error | error |
 | [result-ignored](../rules/errors/result-ignored.md) | a `Result` dropped as a statement, after `void` or after `await` | A `Result` dropped as a statement discards its error, so a failed call looks the same as a successful one. | Core | error | error |
 | [throws-doc-mismatch](../rules/errors/throws-doc-mismatch.md) | a `@throws` tag that lists an error the function cannot throw, or misses one it can | Callers decide what to catch from `@throws`: a class it omits reaches them unhandled, and a class listed in excess asks them to handle a case that cannot happen. | Core | error | error |
-| [result-unchecked](../rules/errors/result-unchecked.md) | a call that fails in its value (an RTK Query trigger, a Result) used as if it had worked (heuristic) | A call that returns its failure instead of throwing never reaches the `catch`; without a check, the code after it runs as if the call worked. | Add-on `result-unchecked` | warning | warning |
 | [catch-misses-error](../rules/errors/catch-misses-error.md) | a `catch` that branches on error classes but misses one its `try` can throw | An error class the `try` can throw and the `catch` does not test goes to the generic branch, or is ignored; a branch for it, or a rethrow, handles it explicitly. | Core | error | error |
 | [finally-can-throw](../rules/errors/finally-can-throw.md) | a `finally` that calls something that can throw and replace the original error | An error thrown in `finally` replaces the error that was already thrown, so the report names the cleanup instead of the original cause. | Core | error | error |
-| [catch-hides-unexpected](../rules/errors/catch-hides-unexpected.md) | a `catch` that handles some error classes with `instanceof` and ignores the rest | A `catch` that tests some error classes and has no last branch ignores every other error, bugs included; rethrowing the rest keeps them visible. | Add-on `catch-hides-unexpected` | error | error |
 | [render-throw-without-boundary](../rules/errors/render-throw-without-boundary.md) | a component that can throw a known error while rendering, with no error boundary above it | An error thrown while rendering, with no error boundary above the component, unmounts the whole React tree and leaves a blank page. | Core | warning | warning |
 
 ## [must-handle-error](../rules/errors/must-handle-error.md)
@@ -99,31 +97,6 @@ Fix: update the tag to what the function can throw; the message gives the one to
 
 Core rule: error under `recommended` and `strict`. Group: `errors/callers`.
 
-## [result-unchecked](../rules/errors/result-unchecked.md)
-
-A call that returns its failure instead of throwing never reaches the `catch`; without a check, the code after it runs as if the call worked.
-
-```ts
-type Result<T> = { ok: true; value: T } | { ok: false; error: Error };
-
-declare function saveSettings(values: string): Promise<Result<void>>;
-declare function toast(text: string): void;
-
-export async function submit(values: string): Promise<void> {
-  const result = await saveSettings(values);
-  if (!result.ok) toast("Could not save");
-  toast("Saved");
-}
-```
-
-```text
-warning[errors/result-unchecked]: code after the `if` runs even when `saveSettings(…)` failed
-```
-
-Fix: when it failed, stop there: `return` (or `throw`) in the check.
-
-Add-on rule, off until you list `errors/result-unchecked` in `addons`; then warning under `recommended` and `strict`. It judges from patterns in the code, not only from types, so it can be wrong: it is never an error unless you make it one. Group: `errors/callers`.
-
 ## [catch-misses-error](../rules/errors/catch-misses-error.md)
 
 An error class the `try` can throw and the `catch` does not test goes to the generic branch, or is ignored; a branch for it, or a rethrow, handles it explicitly.
@@ -176,33 +149,6 @@ Fix: give the cleanup its own `try` / `catch` inside the `finally`, so it still 
 
 Core rule: error under `recommended` and `strict`. Group: `errors/catch`.
 
-## [catch-hides-unexpected](../rules/errors/catch-hides-unexpected.md)
-
-A `catch` that tests some error classes and has no last branch ignores every other error, bugs included; rethrowing the rest keeps them visible.
-
-```ts
-// …
-export async function submit(order: string, show: (text: string) => void): Promise<void> {
-  try {
-    await save(order);
-  } catch (e) {
-    if (e instanceof NotFoundError) {
-      show("This order no longer exists.");
-    } else if (e instanceof AuthError) {
-      show("Please sign in again.");
-    }
-  }
-}
-```
-
-```text
-error[errors/catch-hides-unexpected]: `catch` ignores errors other than `NotFoundError` and `AuthError`
-```
-
-Fix: end the chain with a branch for every other error, which rethrows it or handles it.
-
-Add-on rule, off until you list `errors/catch-hides-unexpected` in `addons`; then error under `recommended` and `strict`. Group: `errors/catch`.
-
 ## [render-throw-without-boundary](../rules/errors/render-throw-without-boundary.md)
 
 An error thrown while rendering, with no error boundary above the component, unmounts the whole React tree and leaves a blank page.
@@ -228,10 +174,3 @@ warning[errors/render-throw-without-boundary]: `<App>` can throw `NotFoundError`
 Fix: put an error boundary around the part that can fail, so the rest of the app stays.
 
 Core rule: warning under `recommended` and `strict`. Group: `errors/render`.
-
-## Add-ons
-
-List an add-on in `addons` to turn on its rules: `addons: ["errors/<add-on>"]`.
-
-- `errors/catch-hides-unexpected`: `catch-hides-unexpected`
-- `errors/result-unchecked`: `result-unchecked`

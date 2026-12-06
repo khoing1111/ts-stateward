@@ -86,7 +86,7 @@ A `catch` that checks `e instanceof AuthError` says which errors it expects. Whe
 What counts as handled: `e instanceof X` handles `X` and every class that extends it (`e instanceof Error` handles them all); a last `else` or `default`, or a statement after the chain, that throws (`throw e`, or a new error with `{ cause: e }`) passes the rest on; and one that uses the error (`setError(e)`, logging it, reading a property) handles the rest. An `else` that ignores the error, like `show("Something went wrong.")` above, does not. The rule is silent on:
 
 - a `catch` with no `instanceof` branches: it treats every error alike on purpose;
-- errors stateward cannot see: from a package it cannot read, a callback, or a dynamic call. The message notes each call it could not see into, with the reason, and `errors/catch-hides-unexpected` makes sure the rest is not dropped;
+- errors stateward cannot see: from a package it cannot read, a callback, or a dynamic call. The message notes each call it could not see into, with the reason;
 - a class whose `extends` cannot be followed, or a branch whose test is not only `instanceof` (`e instanceof A && e.code === 1`, `isAbort(e)`, `e.name === "AbortError"`): it does not guess what that branch handles;
 - errors from the JavaScript engine itself, such as reading a property of `undefined`;
 - built-ins other than `JSON.parse`, `JSON.stringify`, `new URL`, `decodeURIComponent`, `decodeURI`, `structuredClone`, `atob`, `fetch`, reading a `Response` body (`json()`, `text()`, …), `toFixed`, `Array(n)` and `BigInt`: they are taken not to throw;

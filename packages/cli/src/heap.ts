@@ -5,8 +5,9 @@ import { spawn } from "node:child_process";
  * machine has, which a project of a few thousand files can need more than. The command starts
  * itself once more in a second process, with a larger limit when nothing else sets one, or with
  * the limit `NODE_OPTIONS` or node's command line set. That process is watched: when it runs out
- * of memory it is started once more from the results its check saved (`watchedRun`), and a second
- * time ends with a plain message instead of V8's crash report. `--max-memory <MB>` and the
+ * of memory it is started again from the results its check saved (`watchedRun`), as long as each
+ * start saves more files than the one before, and otherwise ends with a plain message instead of
+ * V8's crash report. `--max-memory <MB>` and the
  * config's `maxMemory` set the limit on every system (Windows' `cmd` has no `NODE_OPTIONS=… command`).
  */
 
@@ -19,8 +20,29 @@ export const RESPAWNED_ENV = "STATEWARD_RESPAWNED";
 export const JOURNAL_NOTE_ENV = "STATEWARD_JOURNAL_NOTE";
 /** Set beside `RESPAWNED_ENV` to who chose that limit (`LimitChoice`): a user's wins over the config's. */
 export const LIMIT_CHOICE_ENV = "STATEWARD_LIMIT_CHOSEN_BY";
+/**
+ * Set in the environment of the second process to a file where the check writes how many restarts
+ * its settings allow (`--restarts`, `STATEWARD_RESTARTS`, the config's `restarts`), so the first
+ * process, which does not read the config, follows the same setting.
+ */
+export const RESTARTS_NOTE_ENV = "STATEWARD_RESTARTS_NOTE";
+/** How many more processes a run that runs out of memory may start, when nothing says otherwise (core's `DEFAULT_RESTARTS`). */
+export const DEFAULT_RESTARTS = 4;
+/** The most `--restarts` may be (core's `MAX_RESTARTS`), here so heap.ts need not load core. */
+const MOST_RESTARTS = 9;
+/**
+ * Set in the environment of the second process when the first one's error output is a terminal
+ * (the second's is a pipe), so a question on the error output can be asked there.
+ */
+export const STDERR_TTY_ENV = "STATEWARD_STDERR_TTY";
 /** `STATEWARD_NO_RESPAWN=1` keeps the command in its first process, with Node's own limit. */
 export const NO_RESPAWN_ENV = "STATEWARD_NO_RESPAWN";
+/**
+ * Set in the environment of a process started after earlier ones ran out of memory, to
+ * `<count>:<ms>`: how many ended that way and the time they took, so the process says it in
+ * `--timing` and prints nothing a process before it already printed (`earlierRuns`).
+ */
+export const EARLIER_RUNS_ENV = "STATEWARD_EARLIER_RUNS";
 /** The largest heap stateward asks for by itself (MB). */
 export const HEAP_CAP_MB = 4096;
 /** The share of the machine's memory stateward asks for at most. */
@@ -44,6 +66,37 @@ export function usableMemory(totalMemory: number, constrained: number | undefine
     : totalMemory;
 }
 
+/**
+ * Whether a command may ask a question: stdin is a terminal and so are the output (a pager such as
+ * `check | less` holds the terminal) and the error output (or the first process's,
+ * `STATEWARD_STDERR_TTY=1`, when this one's is a pipe to it), and no `CI` variable is set. A hook,
+ * a pipe, CI and the language server never are asked.
+ */
+export function mayAsk({
+  stdinIsTerminal,
+  stdoutIsTerminal,
+  stderrIsTerminal,
+  environment,
+}: {
+  stdinIsTerminal: boolean;
+  stdoutIsTerminal: boolean;
+  stderrIsTerminal: boolean;
+  environment: Readonly<Record<string, string | undefined>>;
+}): boolean {
+  const ci = environment.CI;
+  return (
+    stdinIsTerminal &&
+    stdoutIsTerminal &&
+    (stderrIsTerminal || environment.STATEWARD_STDERR_TTY === "1") &&
+    (ci === undefined || ci === "")
+  );
+}
+
+/** The most memory a command may be given on a machine with `totalMemory` bytes (MB): its share of it. */
+export function machineLimitMb(totalMemory: number): number {
+  return Math.floor((totalMemory / MB) * MEMORY_SHARE);
+}
+
 /** The heap limit stateward asks for on a machine with `totalMemory` bytes (MB). */
 export function heapTarget(totalMemory: number): number {
   return Math.min(HEAP_CAP_MB, Math.floor((totalMemory / MB) * MEMORY_SHARE));
@@ -55,6 +108,22 @@ const LEAST_MAX_MEMORY = 512;
 /** Whether `--max-memory` may be followed before args.ts has checked it (heap.test.ts). */
 export function usableMaxMemory(mb: number): boolean {
   return Number.isInteger(mb) && mb >= LEAST_MAX_MEMORY;
+}
+
+/** Reads a number of restarts: a whole number from 0 to 9; undefined for anything else. */
+export function restartsValue(text: string | undefined): number | undefined {
+  if (text === undefined || !/^\d+$/.test(text)) return undefined;
+  const value = Number(text);
+  return value <= MOST_RESTARTS ? value : undefined;
+}
+
+/** The restarts `--restarts <n>` or `STATEWARD_RESTARTS` ask for; undefined without them or with a value the check will refuse. */
+export function restartsAsked(
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): number | undefined {
+  const at = args.indexOf("--restarts");
+  return restartsValue(at === -1 ? env.STATEWARD_RESTARTS : args[at + 1]);
 }
 
 /** The limit `--max-memory <MB>` asks for; undefined without it or with a value args.ts refuses. */
@@ -163,6 +232,22 @@ export function followsConfig(
   // In the second process: the config overrides a limit stateward chose, not one the user set.
   if (env[RESPAWNED_ENV] !== undefined) return env[LIMIT_CHOICE_ENV] !== "user";
   return !setByNode(state);
+}
+
+/** The processes before this one that ran out of memory: how many, and the time they took (ms). */
+export type EarlierRuns = { readonly count: number; readonly ms: number };
+
+/** `EARLIER_RUNS_ENV`'s value for `earlier`; undefined when there are none. */
+export function earlierRunsValue(earlier: EarlierRuns): string | undefined {
+  return earlier.count === 0
+    ? undefined
+    : `${String(earlier.count)}:${String(Math.round(earlier.ms))}`;
+}
+
+/** The earlier processes this one was started after, from its environment. */
+export function earlierRuns(env: Readonly<Record<string, string | undefined>>): EarlierRuns {
+  const match = /^(\d+):(\d+)$/.exec(env[EARLIER_RUNS_ENV] ?? "");
+  return match === null ? { count: 0, ms: 0 } : { count: Number(match[1]), ms: Number(match[2]) };
 }
 
 /** How the second process ended. */
@@ -304,7 +389,7 @@ export function runWithHeap({
 export type WatchedEnd =
   /** The second process could not be started at all. */
   | { readonly kind: "not-started" }
-  /** It ran out of memory twice; the message is printed, the exit code is 2. */
+  /** It ran out of memory and a restart saved no new file, or the last allowed one did; the message is printed, the exit code is 2. */
   | { readonly kind: "did-not-finish" }
   /** It ended otherwise: its exit, and V8's report it held back (`runWithHeap`). */
   | {
@@ -314,11 +399,13 @@ export type WatchedEnd =
     };
 
 /**
- * Runs the second process (`start`) and watches it. When it runs out of memory it is started once
- * more, with the limit `retryLimit` gives: the check resumes from what its journal saved
- * (`saved`), so a retry is the same run for the results cache (the first start never wrote it).
- * Out of memory again: "did not finish". A file is never reported unchecked for memory: where the
- * check stops depends on when the collector ran.
+ * Runs the second process (`start`) and watches it. When it runs out of memory it is started
+ * again, with the limit `retryLimit` gives: the check resumes from what its journal saved
+ * (`saved`), so a restart is the same run for the results cache (the first start never wrote it).
+ * It is started again while the process before saved more files than the one before it (the
+ * first restart always happens), in at most `restarts` more processes than the first; one that saves no new
+ * file means a restart would stop in the same place: "did not finish". A file is never reported
+ * unchecked for memory: where the check stops depends on when the collector ran.
  */
 export async function watchedRun({
   limitMb,
@@ -327,7 +414,9 @@ export async function watchedRun({
   command,
   start,
   saved,
+  restarts,
   stderr,
+  now = () => performance.now(),
 }: {
   limitMb: number;
   chosenBy: LimitChoice;
@@ -335,28 +424,48 @@ export async function watchedRun({
   totalMemory: number;
   /** The stateward command run (`commandOf`), for the message. */
   command: string;
-  start: (limitMb: number) => Promise<{ end: ChildEnd; held: string; errorTail: string }>;
+  /** Starts a process; `earlier` is what the processes before it ran out of memory in. */
+  start: (
+    limitMb: number,
+    earlier: EarlierRuns,
+  ) => Promise<{ end: ChildEnd; held: string; errorTail: string }>;
   /** What the journal of the run that just ended holds. */
   saved: () => Promise<Saved | undefined>;
+  /** How many more processes may be started (`--restarts`); asked when the first runs out of memory. */
+  restarts: () => Promise<number>;
   stderr: (text: string) => void;
+  /** The clock for the time of earlier processes (ms). */
+  now?: () => number;
 }): Promise<WatchedEnd> {
   let limit = limitMb;
-  /** What the first start saved, once it ran out of memory. */
-  let first: { readonly limit: number; readonly saved: Saved | undefined } | undefined;
+  let earlier: EarlierRuns = { count: 0, ms: 0 };
+  /** The files the process before the last one had saved; the last, with its limit. */
+  let before = 0;
+  let last: { readonly limit: number; readonly saved: Saved | undefined } | undefined;
   for (;;) {
-    const { end, held, errorTail } = await start(limit);
-    if (end.kind === "not-started" && first === undefined) return { kind: "not-started" };
+    const startedAt = now();
+    const { end, held, errorTail } = await start(limit, earlier);
+    if (end.kind === "not-started" && last === undefined) return { kind: "not-started" };
     if (end.kind === "exited" && !isOutOfMemory(end, errorTail))
       return { kind: "ended", end, held };
-    // Out of memory again, or the second start failed: the run did not finish.
-    if (first !== undefined) {
-      const progress = end.kind === "exited" ? await saved() : first.saved;
-      stderr(outOfMemoryMessage(end.kind === "exited" ? limit : first.limit, command, progress));
+    // Out of memory, or a restart that could not be started.
+    if (end.kind === "not-started" && last !== undefined) {
+      stderr(outOfMemoryMessage(last.limit, command, last.saved));
       return { kind: "did-not-finish" };
     }
-    first = { limit, saved: await saved() };
-    limit = retryLimit(limit, chosenBy, totalMemory);
-    stderr(retryMessage(first.limit, limit, first.saved));
+    earlier = { count: earlier.count + 1, ms: earlier.ms + (now() - startedAt) };
+    const progress = await saved();
+    const finished = progress?.finished ?? 0;
+    const stalled = last !== undefined && finished <= before;
+    if (stalled || earlier.count > (await restarts())) {
+      stderr(outOfMemoryMessage(limit, command, progress));
+      return { kind: "did-not-finish" };
+    }
+    before = finished;
+    last = { limit, saved: progress };
+    const next = retryLimit(limit, chosenBy, totalMemory);
+    stderr(retryMessage(limit, next, progress));
+    limit = next;
   }
 }
 

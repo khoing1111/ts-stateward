@@ -27,6 +27,7 @@ Each rule's page has its options and what it does not catch. One rule or a whole
 | [convention/index-key-on-reordered-list](../rules/react/convention/index-key-on-reordered-list.md) | `key={index}` on a list that is filtered, sorted or added to at the front (heuristic) | With `key={index}` on a list that is filtered or reordered, React keeps each row's state by position, so the state moves to a different item. | Convention | warning | warning |
 | [closure-reads-stale-state](../rules/react/closure-reads-stale-state.md) | a timer, listener or callback that sets state from a value captured in an old render | A timer or listener created in an earlier render reads the state of that render; setting state from it overwrites newer values, which an updater avoids. | Core | warning | warning |
 | [state-copies-prop](../rules/react/state-copies-prop.md) | a state copied from a prop and kept in sync by an effect | A state that copies a prop, kept in sync by an effect, differs from the prop for one render after each change and can overwrite what the user typed. | Core | warning | warning |
+| [convention/combine-states-to-eliminate-invalid-state](../rules/react/convention/combine-states-to-eliminate-invalid-state.md) | `useState` values set only in some combinations, which one state would hold | Two or more `useState` values of one component that the code only ever sets in some combinations: one state would hold exactly those combinations. | Convention | info | info |
 
 ## [effect-copies-derived-value](../rules/react/effect-copies-derived-value.md)
 
@@ -249,6 +250,35 @@ warning[react/state-copies-prop]: effect overwrites the draft `draft` with `name
 Fix: remove the effect, and give the component a `key` where it is rendered, so a new value starts a new editor.
 
 Core rule: warning under `recommended` and `strict`. Group: `react/state`.
+
+## [convention/combine-states-to-eliminate-invalid-state](../rules/react/convention/combine-states-to-eliminate-invalid-state.md)
+
+Two or more `useState` values of one component that the code only ever sets in some combinations: one state would hold exactly those combinations.
+
+```tsx
+// …
+export function MembersView({ members }: { members: Member[] }) {
+  const [showPanel, setShowPanel] = useState(false);
+  const [member, setMember] = useState<Member>();
+  const manage = (next: Member) => {
+    setMember(next);
+    setShowPanel(true);
+  };
+  return (
+    <>
+      {members.map((each) => (
+        <button key={each.id} onClick={() => manage(each)}>
+          {each.name}
+// …
+```
+
+```text
+info[react/convention/combine-states-to-eliminate-invalid-state]: `showPanel` is never true while `member` is `undefined`
+```
+
+Fix: closing the panel keeps the member, so the third row is reached. One state holds the three reached rows and cannot hold the fourth.
+
+Convention rule: it checks a team convention, not a fact about the code, so no preset turns it on. Turn it on with `conventions: true` (every convention rule of the loaded packs), or alone with `rules: { "react/convention/combine-states-to-eliminate-invalid-state": "info" }`; then info under `recommended` and `strict`. Group: `react/state`.
 
 ## Add-ons
 

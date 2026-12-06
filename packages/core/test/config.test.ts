@@ -212,7 +212,7 @@ describe("parseConfig", () => {
     });
   });
 
-  it('points `returns: "external"` to `external: true`', () => {
+  it('rejects `returns: "external"`', () => {
     const result = parseConfig(
       { plugins: [probe], facts: { ioredis: { "Redis.hget": { returns: "external" } } } },
       dir,
@@ -220,7 +220,7 @@ describe("parseConfig", () => {
     expect(result).toEqual({
       ok: false,
       errors: [
-        'facts["ioredis"]["Redis.hget"].returns must be "release" (call the returned function) or { release: "<method>" }; did you mean `external: true`?',
+        'facts["ioredis"]["Redis.hget"].returns must be "release" (call the returned function) or { release: "<method>" }',
       ],
     });
   });
@@ -261,7 +261,7 @@ describe("parseConfig", () => {
         'facts["lib"]["b"].returns.release must be a method name, such as "unsubscribe"',
         'facts["lib"]["c"].returns must be "release" (call the returned function) or { release: "<method>" }',
         'facts["lib"]["d"].returns.release must be a method name, such as "unsubscribe"',
-        'facts["lib"]["e"]: unknown fact "unknown"; facts are "throws", "rejects", "returns", "neverRejects", "cleanup", "catches", "authenticates", "external", "extends" or "inheritedFacts"',
+        'facts["lib"]["e"]: unknown fact "unknown"; facts are "throws", "rejects", "returns", "neverRejects", "cleanup", "catches", "authenticates", "extends" or "inheritedFacts"',
         'facts["lib"]["k"].cleanup must be { argument: <index> }: the argument whose function returns the cleanup',
         'facts["lib"]["n"].extends must be the name of the class it extends, as the package exports it or a platform error, such as "Error"',
         'facts["lib"]["p"].inheritedFacts must be false (leave it out when the class\'s inherited methods do what their facts say)',
@@ -269,43 +269,20 @@ describe("parseConfig", () => {
     });
   });
 
-  it("loads a `returns` line with the keys R132 removed, and warns once per line that they have no effect", () => {
-    // Behaviour removed by R132: `opens`, `closedBy`, `consequence`, `openState` and `held` on `returns`.
-    const returns = {
-      release: "release",
-      opens: "begin",
-      closedBy: ["commit", "rollback"],
-      consequence: "the connection stays inside the transaction",
-      openState: "isActive",
-      held: "a pooled connection",
-    };
+  it("names a `returns` key it does not read, as any unknown key", () => {
+    // `opens`, `closedBy`, `consequence`, `openState` and `held` were read until 1.2.
     const result = parseConfig(
       {
         plugins: [probe],
-        facts: {
-          lib: {
-            open: { returns, cleanup: { argument: 0 } },
-            plain: { returns: { release: "stop", held: "x" } },
-          },
-        },
+        facts: { lib: { open: { returns: { release: "release", held: "x" } } } },
       },
       dir,
     );
-    expect(result).toMatchObject({
-      ok: true,
-      value: {
-        facts: {
-          lib: {
-            open: { returns: { release: "release" }, cleanup: { argument: 0 } },
-            plain: { returns: { release: "stop" } },
-          },
-        },
-        warnings: [
-          '`opens`, `closedBy`, `consequence`, `openState`, `held` were removed from stateward and have no effect; delete them from facts["lib"]["open"].returns',
-          '`held` was removed from stateward and has no effect; delete it from facts["lib"]["plain"].returns',
-        ],
-      },
-    });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected an error");
+    expect(result.errors).toEqual([
+      'facts["lib"]["open"].returns must be "release" (call the returned function) or { release: "<method>" }',
+    ]);
   });
 
   it("keeps `neverRejects: true`, and names a malformed or contradicted one", () => {

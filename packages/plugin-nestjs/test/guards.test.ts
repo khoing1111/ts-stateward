@@ -10,7 +10,7 @@ function findings(name: string): Shown[] {
   return shown(check(name, RULE), (file) => readFileSync(file, "utf8"));
 }
 
-describe("nestjs/unauthenticated-route: reported", () => {
+describe("nestjs/convention/unauthenticated-route: reported", () => {
   it.each(["guards-global", "guards-global-renamed"])(
     "with a global authentication guard on one app of two, reports each route the other serves without one (%s)",
     (name) => {
@@ -135,13 +135,13 @@ describe("nestjs/unauthenticated-route: reported", () => {
   });
 });
 
-describe("nestjs/unauthenticated-route: not reported", () => {
+describe("nestjs/convention/unauthenticated-route: not reported", () => {
   it("accepts a global guard, public marks read on the class, base controllers and a marked guard", () => {
     expect(findings("guards-correct")).toEqual([]);
   });
 });
 
-describe("nestjs/unauthenticated-route: nothing stated", () => {
+describe("nestjs/convention/unauthenticated-route: nothing stated", () => {
   // A guard that is not marked, and a Passport guard, authenticate by their names and code only:
   // the rule does not read that, so it says nothing, not even "not checked".
   it("reports nothing when no guard is stated as authenticating", () => {
@@ -150,7 +150,7 @@ describe("nestjs/unauthenticated-route: nothing stated", () => {
   });
 });
 
-describe("nestjs/unauthenticated-route: the request user", () => {
+describe("nestjs/convention/unauthenticated-route: the request user", () => {
   // The docs name `property` but do not say what it does: no read of the user is reported.
   it("does not check the request user where `PassportModule.register({ property })` names it", () => {
     const users = findings("guards-property").filter(
@@ -193,7 +193,7 @@ describe("nestjs/unauthenticated-route: the request user", () => {
   });
 });
 
-describe("nestjs/unauthenticated-route: bounded follows", () => {
+describe("nestjs/convention/unauthenticated-route: bounded follows", () => {
   it("is not checked for a guard further below `AuthGuard` than stateward follows", () => {
     expect(findings("deep-guard")).toEqual([
       {

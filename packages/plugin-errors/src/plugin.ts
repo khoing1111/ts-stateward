@@ -8,14 +8,12 @@ import { RULES } from "./rules.meta.js";
 
 /** Each rule's module, imported the first time the rule is on. */
 const load = {
-  catchHidesUnexpected: moduleLoader(() => import("./catch-hides-unexpected.js")),
   finallyCanThrow: moduleLoader(() => import("./finally-can-throw.js")),
   catchMissesError: moduleLoader(() => import("./catch-misses-error.js")),
   throwsDocMismatch: moduleLoader(() => import("./throws-doc-mismatch.js")),
   renderThrowWithoutBoundary: moduleLoader(() => import("./render-throw-without-boundary.js")),
   mustHandleError: moduleLoader(() => import("./must-handle-error.js")),
   resultIgnored: moduleLoader(() => import("./result-ignored.js")),
-  resultUnchecked: moduleLoader(() => import("./result-unchecked.js")),
 };
 
 export function errors() {
@@ -24,11 +22,6 @@ export function errors() {
     description:
       "Errors are handled where they can happen: none ignored, none replaced in `finally`, no `Result` dropped.",
     rules: {
-      "catch-hides-unexpected": lazyRule(
-        RULES["catch-hides-unexpected"],
-        load.catchHidesUnexpected,
-        (module) => module.catchHidesUnexpected,
-      ),
       "finally-can-throw": lazyRule(
         RULES["finally-can-throw"],
         load.finallyCanThrow,
@@ -59,15 +52,8 @@ export function errors() {
         load.resultIgnored,
         (module) => module.resultIgnored,
       ),
-      "result-unchecked": lazyRule(
-        RULES["result-unchecked"],
-        load.resultUnchecked,
-        (module) => module.resultUnchecked,
-      ),
     },
     editor: { hover, inlayHints, codeActions, libraryFacts },
     analyses: { throws },
-    // Removed in R129: its precision followed the codebase's style (26% to 96%), not the rule.
-    removed: ["errors/narrow-try"],
   });
 }

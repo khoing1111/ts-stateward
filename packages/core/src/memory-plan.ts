@@ -1,4 +1,5 @@
 import type { ProgramSize } from "./backend/program-size.js";
+import { HEAP_GUARD } from "./checker-strategy.js";
 
 /**
  * How much memory a check needs, estimated from its input before anything is built (the text of
@@ -212,5 +213,96 @@ export class MemoryBudgetError extends Error {
     );
     this.name = "MemoryBudgetError";
     this.hint = `set \`--max-memory ${String(plan.neededMb)}\` or \`maxMemory: ${String(plan.neededMb)}\` in the config, or more`;
+  }
+}
+
+/** What makes a limit tight, and what a raised limit leaves free. */
+export const TIGHT_MEMORY = {
+  /** The share of the limit the parsed programs, results and base may take for a raised limit to be enough. */
+  fixedShareOfRaised: 0.5,
+  /** A raised limit is rounded up to a multiple of this (MB). */
+  roundMb: 512,
+};
+
+/** A limit too tight for the heap guard to free enough room (`tightMemory`). */
+export type TightMemory = {
+  readonly limitMb: number;
+  /** The parsed code, the results kept and one checker of the guard's least files (MB). */
+  readonly neededMb: number;
+  /** The project that needs it. */
+  readonly tsconfig: string;
+  /**
+   * The limit that leaves the fixed part under half of it, rounded up to 512 MB, or undefined when
+   * the machine cannot give that much.
+   */
+  readonly suggestedMb: number | undefined;
+  /** The memory the machine (or its container) can give the command (MB). */
+  readonly machineMb: number;
+};
+
+/**
+ * Whether `limitMb` is tight for the projects: the fixed part of the plan (the base, the results,
+ * the parsed programs) and one checker of the heap guard's least files take more than the guard's
+ * share of the limit, so renewing a checker cannot free enough room. Decided from the input only,
+ * before anything is built; undefined when it is not tight.
+ */
+export function tightMemory({
+  limitMb,
+  projects,
+  keepsPrograms,
+  machineMb,
+}: {
+  limitMb: number;
+  projects: readonly { readonly tsconfig: string; readonly size: ProgramSize }[];
+  keepsPrograms: boolean;
+  machineMb: number;
+}): TightMemory | undefined {
+  const results =
+    (MEMORY_MODEL.resultBytesPerOwnChar *
+      projects.reduce((sum, project) => sum + project.size.ownChars, 0)) /
+    MB;
+  let worst: { fixedMb: number; neededMb: number; tsconfig: string } | undefined;
+  for (const { tsconfig, size } of projects) {
+    const others = keepsPrograms
+      ? projects.reduce((sum, project) => sum + parsedMb(project.size), 0) - parsedMb(size)
+      : 0;
+    const fixedMb = MEMORY_MODEL.baseMb + results + others + parsedMb(size);
+    const neededMb =
+      fixedMb + checkerMb(size, Math.min(size.ownFiles, HEAP_GUARD.minFilesPerChecker));
+    if (
+      neededMb > limitMb * HEAP_GUARD.autoShare &&
+      (worst === undefined || neededMb > worst.neededMb)
+    ) {
+      worst = { fixedMb, neededMb, tsconfig };
+    }
+  }
+  if (worst === undefined) return undefined;
+  const raised =
+    Math.ceil(worst.fixedMb / TIGHT_MEMORY.fixedShareOfRaised / TIGHT_MEMORY.roundMb) *
+    TIGHT_MEMORY.roundMb;
+  return {
+    limitMb,
+    neededMb: Math.round(worst.neededMb),
+    tsconfig: worst.tsconfig,
+    suggestedMb: raised <= machineMb ? raised : undefined,
+    machineMb: Math.floor(machineMb),
+  };
+}
+
+/** What stateward says before a check whose limit is tight: the fact, then the way to raise the limit. */
+export function describeTight(tight: TightMemory): string {
+  const headline = `memory is tight: the parsed code and one type checker need about ${count(tight.neededMb)} MB of the ${count(tight.limitMb)} MB limit, so the check may be slow or run out of memory`;
+  const fix =
+    tight.suggestedMb === undefined
+      ? `this machine can give about ${count(tight.machineMb)} MB, which is not enough to raise the limit; use a machine with more memory`
+      : `raise the limit with \`--max-memory ${String(tight.suggestedMb)}\` or \`maxMemory: ${String(tight.suggestedMb)}\` in the config`;
+  return `${headline}\n  = fix: ${fix}`;
+}
+
+/** The check does not start: the developer chose to stop when the limit is tight. */
+export class TightMemoryDeclined extends Error {
+  constructor(readonly tight: TightMemory) {
+    super(describeTight(tight));
+    this.name = "TightMemoryDeclined";
   }
 }

@@ -14,12 +14,7 @@ export function fixture(name: string): string {
  * The pack's add-ons and convention rules, switched on in every fixture so each rule runs as a
  * team that turns them on would.
  */
-export const ADDONS = [
-  "typeorm/lost-update",
-  "typeorm/query-in-loop",
-  "typeorm/where-condition-dropped",
-  "typeorm/unstable-page-order",
-];
+export const ADDONS = ["typeorm/lost-update", "typeorm/query-in-loop"];
 
 /** The pack's findings of one rule over a fixture project, each held to the message standard. */
 export function check(name: string, rule: string): readonly Finding[] {

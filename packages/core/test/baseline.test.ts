@@ -8,7 +8,6 @@ import {
   applyBaseline,
   baselineOf,
   fingerprintOf,
-  isOutdated,
   mergeBaseline,
   parseConfig,
   readBaseline,
@@ -131,24 +130,21 @@ describe("the baseline file", () => {
     ["{ not json", "is not valid JSON"],
     ["[]", "must be an object"],
     ['{ "version": 3, "findings": [] }', "has version 3"],
+    ['{ "version": 1, "findings": [] }', "written by an older stateward"],
     [
-      '{ "version": 2, "findings": [{ "ruleId": "a", "file": "f", "message": "m", "legacy": "yes" }] }',
-      '"legacy"',
+      '{ "version": 2, "findings": [{ "ruleId": "a", "file": "f", "message": "m", "legacy": true }] }',
+      "written by an older stateward",
     ],
+    ['{ "version": 2, "findings": [], "extra": 1 }', 'unknown key "extra"'],
+    ['{ "version": 2, "findings": {} }', '"findings" must be a list'],
+    ['{ "version": 2, "findings": [1] }', "not an object"],
+    ['{ "version": 2, "findings": [{ "ruleId": "a" }] }', "needs"],
     [
-      '{ "version": 1, "findings": [{ "ruleId": "a", "file": "f", "fingerprint": "x", "message": "m", "legacy": true }] }',
-      'unknown key "legacy"',
-    ],
-    ['{ "version": 1, "findings": [], "extra": 1 }', 'unknown key "extra"'],
-    ['{ "version": 1, "findings": {} }', '"findings" must be a list'],
-    ['{ "version": 1, "findings": [1] }', "not an object"],
-    ['{ "version": 1, "findings": [{ "ruleId": "a" }] }', "needs"],
-    [
-      '{ "version": 1, "findings": [{ "ruleId": "a", "file": "f", "fingerprint": "x", "message": "m", "count": 0 }] }',
+      '{ "version": 2, "findings": [{ "ruleId": "a", "file": "f", "fingerprint": "x", "message": "m", "count": 0 }] }',
       "whole number",
     ],
     [
-      '{ "version": 1, "findings": [{ "ruleId": "a", "file": "f", "fingerprint": "x", "message": "m" }, { "ruleId": "a", "file": "f", "fingerprint": "x", "message": "m" }] }',
+      '{ "version": 2, "findings": [{ "ruleId": "a", "file": "f", "fingerprint": "x", "message": "m" }, { "ruleId": "a", "file": "f", "fingerprint": "x", "message": "m" }] }',
       "twice",
     ],
   ])("names the file and the way out for %s", (text, why) => {
@@ -303,104 +299,27 @@ describe("laying a baseline over a check", () => {
   });
 });
 
-/** A baseline file as the first format wrote it: version 1, headline in the fingerprint. */
-function writeLegacy(findings: readonly Record<string, unknown>[]): void {
-  writeFileSync(file(), JSON.stringify({ version: 1, findings }));
-}
-
 describe("a baseline an older stateward wrote", () => {
-  const text = "setLoading(true);\nsetLoading(true);\nfoo(1);\n";
-  const now = "async/pending-state-stuck-on-failure";
-  const reworded = (needle: string): Finding =>
-    problem(text, needle, "if `fetch()` fails, `loading` stays `true`", now);
-  const at = (start: number): Finding => ({
-    ...reworded("setLoading(true);"),
-    location: { file: absolute(), start, end: start + 17 },
-  });
-
-  it("accepts findings of its rules, reworded since, by count per file", () => {
-    writeLegacy([
-      {
-        ruleId: now,
-        file: "src/a.ts",
-        fingerprint: "0123456789abcdef",
-        message: "`loading` is never reset",
-      },
-      {
-        ruleId: now,
-        file: "src/a.ts",
-        fingerprint: "fedcba9876543210",
-        message: "`loading` is never reset",
-      },
-    ]);
-    const baseline = readBaseline(config);
-    expect(baseline?.entries).toEqual([
-      {
-        kind: "legacy",
-        ruleId: now,
-        file: "src/a.ts",
-        message: "`loading` is never reset",
-        count: 2,
-      },
-    ]);
-    expect(isOutdated(baseline)).toBe(true);
-    const third = reworded("foo(1);");
-    const view = applyBaseline(baseline, resultOf([at(0), at(18), third]), {
-      ...context(text),
-      ran: new Set([now]),
-    });
-    expect(view.baselined).toHaveLength(2);
-    expect(view.fresh.findings).toEqual([third]);
-    expect(view.fixed).toBe(0);
-  });
-
-  it("prunes only the legacy counts no finding used, and keeps the rest legacy", () => {
-    writeLegacy([
-      {
-        ruleId: now,
-        file: "src/a.ts",
-        fingerprint: "a",
-        message: "m",
-        count: 3,
-      },
-    ]);
-    const view = applyBaseline(readBaseline(config), resultOf([at(0), at(18)]), {
-      ...context(text),
-      ran: new Set([now]),
-    });
-    expect(view.fixed).toBe(1);
-    expect(view.pruned?.entries).toEqual([
-      { kind: "legacy", ruleId: now, file: "src/a.ts", message: "m", count: 2 },
-    ]);
-    writeBaseline(config, view.pruned ?? { entries: [] });
-    expect(JSON.parse(readFileSync(file(), "utf8"))).toEqual({
-      version: 2,
-      findings: [{ ruleId: now, file: "src/a.ts", message: "m", count: 2, legacy: true }],
-    });
-    expect(readBaseline(config)).toEqual(view.pruned);
-  });
-
-  it("is written again in the current format by `stateward baseline`, keeping rules that did not run", () => {
-    writeLegacy([
-      {
-        ruleId: now,
-        file: "src/a.ts",
-        fingerprint: "a",
-        message: "m",
-        count: 2,
-      },
-      { ruleId: "probe/two", file: "src/a.ts", fingerprint: "b", message: "m" },
-    ]);
-    const existing = readBaseline(config);
-    const built = baselineOf([at(0), at(18)], context(text));
-    const merged = mergeBaseline(existing, new Set([now]), built);
-    writeBaseline(config, merged);
-    const again = readBaseline(config);
-    expect(again?.entries.find((entry) => entry.ruleId === now)).toMatchObject({
-      kind: "fingerprint",
-      count: 2,
-    });
-    expect(again?.entries.find((entry) => entry.ruleId === "probe/two")?.kind).toBe("legacy");
-    expect(isOutdated(baselineOf([at(0)], context(text)))).toBe(false);
+  it.each([
+    [
+      "version 1",
+      JSON.stringify({
+        version: 1,
+        findings: [{ ruleId: "probe/one", file: "src/a.ts", fingerprint: "a", message: "m" }],
+      }),
+    ],
+    [
+      "a legacy entry",
+      JSON.stringify({
+        version: 2,
+        findings: [{ ruleId: "probe/one", file: "src/a.ts", message: "m", legacy: true }],
+      }),
+    ],
+  ])("is not read (%s): the error says to write it again", (_name, text) => {
+    writeFileSync(file(), text);
+    expect(() => readBaseline(config)).toThrow(BaselineError);
+    expect(() => readBaseline(config)).toThrow(
+      `${BASELINE_FILE} was written by an older stateward, which this one does not read; delete the file and run \`stateward baseline\` to write it again`,
+    );
   });
 });

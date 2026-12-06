@@ -240,9 +240,3 @@ function readUse(ctx: BuilderContext, use: ts.Identifier, holder: Tracked): void
     holder.escapes.push({ call: parent, callee: oneLine(parent.expression) });
   }
 }
-
-/** How a message names the builder of a flow, quoted: its variable, or the chain's receiver. */
-export function builderName(flow: Flow, segment: Segment): string {
-  if (flow.variable !== undefined) return `\`${flow.variable}\``;
-  return segment.receiver === undefined ? "the query builder" : `\`${oneLine(segment.receiver)}\``;
-}

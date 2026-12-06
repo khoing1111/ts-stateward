@@ -1,7 +1,6 @@
 import { asyncFlow } from "@stateward/plugin-async";
 import { errors } from "@stateward/plugin-errors";
 import { nestjs } from "@stateward/plugin-nestjs";
-import { node } from "@stateward/plugin-node";
 import { ownership } from "@stateward/plugin-ownership";
 import { react } from "@stateward/plugin-react";
 import { reactContext } from "@stateward/plugin-react-context";
@@ -26,5 +25,4 @@ export const PACK_FACTORIES: Readonly<Record<string, () => { name: string; descr
     react,
     nestjs,
     typeorm,
-    node,
   };

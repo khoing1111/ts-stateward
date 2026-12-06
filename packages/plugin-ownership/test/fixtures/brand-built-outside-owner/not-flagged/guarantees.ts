@@ -1,11 +1,11 @@
-// A stated guarantee is not a brand: its `__guarantee` property is optional.
-export type Settings = { theme: string } & { readonly __guarantee?: "owned" };
+// A stated guarantee is not a brand: its `__guarantee:owned` property is optional.
+export type Settings = { theme: string } & { readonly "__guarantee:owned"?: true };
 
 export function settings(theme: string): Settings {
   return { theme };
 }
 
-// The 1.2 form, one optional property per trait, is not a brand either.
+// One optional property per trait, so a second trait combines by intersection.
 export type Theme = { name: string } & { readonly "__guarantee:owned"?: true };
 
 export function theme(name: string): Theme {

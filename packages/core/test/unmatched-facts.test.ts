@@ -32,11 +32,11 @@ describe("unmatchedFacts", () => {
         checkFactKeys(
           {
             ioredis: {
-              "Redis.hget": { external: true },
-              "RedisCommander.get": { external: true },
-              hget: { external: true },
-              "Redis.conect": { external: true },
-              zzzzzz: { external: true },
+              "Redis.hget": { neverRejects: true },
+              "RedisCommander.get": { neverRejects: true },
+              hget: { neverRejects: true },
+              "Redis.conect": { neverRejects: true },
+              zzzzzz: { neverRejects: true },
             },
           },
           types,
@@ -53,14 +53,14 @@ describe("unmatchedFacts", () => {
 
   it("names the class of a class line that resolves to nothing, with the closest one", () => {
     expect(
-      unmatchedFacts([checkFactKeys({ ioredis: { "Rediss.*": { external: true } } }, types)])
+      unmatchedFacts([checkFactKeys({ ioredis: { "Rediss.*": { neverRejects: true } } }, types)])
         .unmatched,
     ).toEqual(["`ioredis` has no class `Rediss`; did you mean `Redis.*`?"]);
   });
 
   it("says a facts line is not checked when the project's types do not load its module", () => {
     expect(
-      unmatchedFacts([checkFactKeys({ missing: { anything: { external: true } } }, types)]),
+      unmatchedFacts([checkFactKeys({ missing: { anything: { neverRejects: true } } }, types)]),
     ).toEqual({
       unmatched: [],
       notChecked: [
@@ -70,7 +70,7 @@ describe("unmatchedFacts", () => {
   });
 
   it("matches a line one project resolves, whatever the others say", () => {
-    const facts: PackageFactsConfig = { ioredis: { "Redis.connect": { external: true } } };
+    const facts: PackageFactsConfig = { ioredis: { "Redis.connect": { neverRejects: true } } };
     expect(
       unmatchedFacts([
         checkFactKeys(facts, {

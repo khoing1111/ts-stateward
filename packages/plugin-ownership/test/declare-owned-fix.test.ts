@@ -117,7 +117,7 @@ describe("ownership/state-written-outside-owner: declaring a value owned", () =>
   );
 
   it("adds `Owned` to a guarantees file that does not have it", { timeout: SLOW }, () => {
-    const other = 'export type Other<T> = T & { readonly __guarantee?: "other" };\n';
+    const other = 'export type Other<T> = T & { readonly "__guarantee:other"?: true };\n';
     writeFileSync(src("guarantees.ts"), other);
     declareAndProve();
     expect(readFileSync(src("guarantees.ts"), "utf8")).toBe(`${OWNED_TEXT}\n${other}`);

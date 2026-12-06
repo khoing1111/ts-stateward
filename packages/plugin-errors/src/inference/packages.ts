@@ -250,7 +250,7 @@ export function packageResolver(
       );
       return { facts: facts(source, sides), classes };
     };
-    // A line that states no kind of error (`external` alone) says nothing of what the call throws.
+    // A line that states no kind of error (`neverRejects` alone) says nothing of what the call throws.
     const own = lineFor(ctx.types, ctx.facts, call);
     if (own !== undefined && statesErrors(own.fact)) return stated(own, "config");
     // A line left out for this project's version: not checked, never read as another version's.

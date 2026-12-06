@@ -90,11 +90,10 @@ describe("react-context/provider-nested", () => {
         "note src/App.tsx:70: the outer `CacheContext` Provider",
         CACHE,
       ],
-      // Outside any component: the trait is stated, so what cannot be followed is an error.
+      // Outside any component: it cannot be followed, so it is not checked, never an error (Q25).
       [
-        "error src/App.tsx:78: `<CacheContext>` is outside any component: whether another `CacheContext` Provider is above it is not proven",
-        "fix: render it in a component's JSX, so stateward can follow where it renders",
-        CACHE,
+        "info src/App.tsx:78: not checked: `<CacheContext>` is outside any component, so where it renders cannot be followed",
+        "fix: one of\n- render it in a component's JSX, so stateward can follow where it renders\n- or remove `SingleProvider` from the type of `CacheContext`, if a second value for part of the tree is intended",
       ],
     ]);
   });
@@ -166,5 +165,20 @@ describe("react-context: how a combined context is labelled in `guarantees`", ()
       .filter((one) => one.name === "SessionContext")
       .map((one) => one.marker);
     expect(markers).toEqual(["RequiredContext<Session> & SingleProvider", "SingleProvider"]);
+  });
+
+  it("lists a Provider outside any component as not checked for its context (Q25)", () => {
+    const dir = fixture("app");
+    const parsed = parseConfig({ plugins: [reactContext()], preset: "recommended" }, dir);
+    if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+    const checker = createChecker({ config: parsed.value, cwd: dir, cache: false });
+    checker.check();
+    const reasons = checker
+      .guarantees()
+      .filter((one) => one.name === "CacheContext" && one.guarantee === "single-provider")
+      .flatMap((one) => (one.unchecked ?? []).map((place) => place.reason));
+    expect(reasons).toContain(
+      "`<CacheContext>` is outside any component, so where it renders cannot be followed: render it in a component's JSX, so stateward can follow where it renders",
+    );
   });
 });

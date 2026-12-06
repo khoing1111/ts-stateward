@@ -40,6 +40,14 @@ stateward.config.ts ──▶ loadConfig ──▶ Config { tsconfig, include, e
   silent pass.
 - **One checker per config.** `createChecker` keeps the programs of the last run: the next check
   reuses them (`oldProgram`), and hovers and tokens read them instead of building their own.
+- **Groups and memory (1.3.1).** Before building anything, the check estimates its memory from the
+  size of each project's text (`memory-plan.ts`), never from the live heap, so the same input gives
+  the same plan on every machine. The own files of a project are checked in groups, one after the
+  other, each with a new checker, sized to fit the memory budget (`--max-memory`, default 4 GB, or 3/4 of a smaller machine's memory); a
+  project that fits gets one checker. A budget too small to start a checker is an error before the
+  check. The run appends one line per finished file to a journal next to the results cache
+  (`journal.ts`). If the process dies (out of memory), the next run folds the journal into the
+  cache and checks only the files that were not finished.
 - **TypeQueries** is the only door to the type checker: resolve a symbol through imports, find its
   declaration, tell own files from library files, list the literal values of a finite union. Today
   it is TypeScript 6's compiler API; a TS 7 backend replaces that one file.

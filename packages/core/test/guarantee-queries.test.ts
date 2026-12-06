@@ -75,8 +75,8 @@ function project(sources: Record<string, string>, packages: Record<string, strin
 
 const GUARANTEES = [
   "export type Box<T> = { readonly value: T };",
-  'export type Required<T> = Box<T> & { readonly __guarantee?: "required-context" };',
-  "export type Guarantee<N extends string> = { readonly __guarantee?: N };",
+  'export type Required<T> = Box<T> & { readonly "__guarantee:required-context"?: true };',
+  "export type Guarantee<N extends string> = { readonly [K in N as `__guarantee:${K}`]?: true };",
   "export function required<T>(value: T): Required<T> { return { value }; }",
 ].join("\n");
 
@@ -115,13 +115,11 @@ describe("TypeQueries.guaranteesOf", () => {
           'export type Owned<T> = T & { readonly "__guarantee:owned"?: true };',
           'export type Opaque<T, N extends string> = T & { readonly "__guarantee:opaque"?: N };',
           'export type OpenUnion<T> = T & { readonly "__guarantee:open-union"?: true };',
-          'export type Legacy<T> = T & { readonly __guarantee?: "required-context" };',
         ].join("\n"),
         "a.ts": [
-          "import type { Legacy, OpenUnion, Opaque, Owned } from './guarantees.js';",
+          "import type { OpenUnion, Opaque, Owned } from './guarantees.js';",
           "export const probeOwned = { a: 1 } as Owned<{ a: number }>;",
           "export const probeBoth = 'x' as Owned<Opaque<string, 'Id'>>;",
-          "export const probeMixedForms = { a: 1 } as Owned<Legacy<{ a: number }>>;",
           "export const probeOpen = 'paid' as OpenUnion<'paid' | 'shipped'>;",
           "export const probeRequired = { a: 1 } as { a: number; readonly '__guarantee:owned': true };",
           "type Store = { items: string[] };",
@@ -135,7 +133,6 @@ describe("TypeQueries.guaranteesOf", () => {
     ).toEqual([
       "probeOwned: [owned] [owned]",
       "probeBoth: [opaque,owned] [opaque,owned]",
-      "probeMixedForms: [owned,required-context] [owned,required-context]",
       "probeOpen: [open-union] [open-union]",
       "probeRequired: [] []",
       "probeFlat: [owned,single-provider] [owned,single-provider]",
@@ -144,16 +141,17 @@ describe("TypeQueries.guaranteesOf", () => {
     ]);
   });
 
-  it("is empty for a brand (a required tag) and a tag that is not a string literal", () => {
+  it("is empty for a brand (a required tag) and for the 1.1.0 form, which is no longer read", () => {
     expect(
       project({
         "a.ts": [
           "export const probeBrand = 1 as number & { readonly __guarantee: 'required-context' };",
           "export const probeWide = { value: 1 } as { value: number; readonly __guarantee?: string };",
+          "export const probeOld = { value: 1 } as { value: number; readonly __guarantee?: 'owned' };",
           "export const probeMixed = { value: 1 } as { value: number; __guarantee?: 'x' } | { value: number };",
         ].join("\n"),
       }),
-    ).toEqual(["probeBrand: [] []", "probeWide: [] []", "probeMixed: [] []"]);
+    ).toEqual(["probeBrand: [] []", "probeWide: [] []", "probeOld: [] []", "probeMixed: [] []"]);
   });
 
   it("reads a guarantee declared in another package of a monorepo", () => {
@@ -172,7 +170,7 @@ describe("TypeQueries.guaranteesOf", () => {
           }),
           "node_modules/@acme/ui/index.d.ts": [
             "type Context<T> = { Provider: (props: { value: T }) => null };",
-            'export type RequiredContext<T> = Context<T> & { readonly __guarantee?: "required-context" };',
+            'export type RequiredContext<T> = Context<T> & { readonly "__guarantee:required-context"?: true };',
             "export declare const ThemeContext: RequiredContext<{ dark: boolean }>;",
           ].join("\n"),
         },

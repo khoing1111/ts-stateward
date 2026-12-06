@@ -38,12 +38,10 @@ export { ROLLOUT_FILE, RolloutError, readRollout, rolloutFile, writeRollout } fr
 export {
   BASELINE_FILE,
   BaselineError,
-  OUTDATED_BASELINE,
   applyBaseline,
   baselineFile,
   baselineOf,
   fingerprintOf,
-  isOutdated,
   mergeBaseline,
   readBaseline,
   sizeOf,
@@ -89,6 +87,28 @@ export {
   tsconfigDirectory,
 } from "./backend/typescript6.js";
 export { createTimingRecorder } from "./timing.js";
+export { processHeap } from "./heap-guard.js";
+export type { HeapReader } from "./heap-guard.js";
+export {
+  DEFAULT_RESTARTS,
+  HEAP_GUARD,
+  MAX_RESTARTS,
+  isRestarts,
+  parseSlicesText,
+  parseRestartsText,
+  renewEveryFiles,
+  renewalAsk,
+  strategyOfSetting,
+} from "./checker-strategy.js";
+export type {
+  CheckerSetting,
+  CheckerStrategy,
+  GuardRenewal,
+  RenewalAsk,
+  RenewalPolicy,
+  RenewalQuestion,
+} from "./checker-strategy.js";
+export type { CheckerChoice } from "./checker.js";
 export { cacheEntries, dropLeastRecentlyUsed, limitBytes, markUsed } from "./disk-limits.js";
 export {
   CACHE_SUBDIR,
@@ -108,15 +128,13 @@ export type { RuleCost, RunTiming, TimingRecorder } from "./timing.js";
 export { hintLines, hintWithoutExamples, laidOutHint } from "./hint-lines.js";
 export type { HintLine } from "./hint-lines.js";
 export {
-  quotedIdLine,
-  removedNotice,
-  removedOf,
-  renameNotice,
-  renamedIdsIn,
-  renamedRule,
-  renamesOf,
-} from "./renamed.js";
-export type { Renames } from "./renamed.js";
-export { MemoryBudgetError, describePlan, planMemory } from "./memory-plan.js";
-export type { MemoryPlan, ProjectPlan } from "./memory-plan.js";
+  MemoryBudgetError,
+  TIGHT_MEMORY,
+  TightMemoryDeclined,
+  describePlan,
+  describeTight,
+  planMemory,
+  tightMemory,
+} from "./memory-plan.js";
+export type { MemoryPlan, ProjectPlan, TightMemory } from "./memory-plan.js";
 export type { MemoryBudget } from "./checker.js";

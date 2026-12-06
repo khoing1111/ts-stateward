@@ -11,11 +11,6 @@ const load = {
 export function unions() {
   return definePlugin({
     name: "unions",
-    // 1.2.0 gave these rules names that say what is wrong.
-    renamed: {
-      "unions/default-hides-cases": "unions/non-exhaustive-switch",
-      "unions/tag-does-not-discriminate": "unions/ambiguous-discriminant",
-    },
     description: "Every case of a union is handled, and its tag tells the cases apart.",
     rules: {
       "non-exhaustive-switch": lazyRule(

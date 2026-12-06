@@ -43,6 +43,8 @@ A mistake in the file stops `stateward` with a message that names the key and sa
 | `rollout`     | `false`                                      | run only the rules `stateward next` turned on     |
 | `facts`       | `{}`                                         | what library functions and classes do             |
 | `maxMemory`   | 4096, or 3/4 of the machine's memory         | the memory (MB) the command may use               |
+| `slices`      | `"auto"`                                     | when a project's type checker is renewed          |
+| `restarts`    | 4                                            | how many more processes after running out of memory |
 
 ### plugins
 
@@ -74,10 +76,8 @@ preset: "strict",
 
 Rules a pack keeps off unless they are listed here, named `<pack>/<add-on>`. The rule's page names its add-on.
 An add-on is either a guess that is right too rarely to be on by default, or a check that fits only
-some apps. An unknown name stops the run and lists the valid ones. Version 1.1 removed three add-ons
-([upgrading.md](upgrading.md#from-10-to-11)). A name a later release removed (`errors/narrow-try`)
-is skipped, with a warning that says to delete it; so is a rule a release removed
-(`ownership/resource-not-released`).
+some apps. An unknown name stops the run and lists the valid ones, a name a release removed
+included.
 
 ```ts
 addons: ["react/effect-race"],
@@ -107,9 +107,7 @@ no switch: it is on, and reports nothing until the project states what it checks
 
 Without it, a convention rule is still turned on alone by its id under `rules`
 (`"react/convention/index-key-on-reordered-list": "error"`), and an option by its value. A group's
-severity does not turn on a convention rule unless `conventions` is `true`. The ids these rules had
-before (`react/index-key-on-reordered-list`) still work in the
-config, ignore comments and the baseline, with a warning that names the new id.
+severity does not turn on a convention rule unless `conventions` is `true`.
 
 ### rules
 
@@ -279,12 +277,38 @@ not read it. See [Big projects](ci.md#big-projects).
 maxMemory: 6144,
 ```
 
+### slices
+
+When a project's type checker is replaced by a new one, which frees what the old one computed:
+`"auto"` (the memory plan's groups, and the live heap at 70% of its limit), `"one"` (never: the
+fastest, the most memory), `{ files: 500 }` (every 500 files) or `{ heapShare: 0.6 }` (when the heap
+holds that share, 0.5 to 0.9, of its limit). The findings are the same. `--slices` and
+`STATEWARD_SLICES` win over it (flag, then environment variable, then config, then the default); every command that runs the
+check reads it, and the VS Code extension does not.
+
+```ts
+slices: { heapShare: 0.6 },
+```
+
+### restarts
+
+How many more processes `check` may start after one runs out of memory, from 0 (stop at the first)
+to 9. A restart only happens while the process before saved more files than the one before it.
+`--restarts` and `STATEWARD_RESTARTS` win over it (flag, then environment variable, then config,
+then 4). See [Big projects](ci.md#big-projects).
+
+```ts
+restarts: 2,
+```
+
 ### facts
 
 What a library function throws or rejects with, and the other behaviours below. A package is known
 by its types, the packs' model of it and your `facts`; its code and its doc comments are not read.
 The errors pack uses `facts` to tell whether a `catch` is complete; `stateward deps` lists the calls
-still unknown.
+still unknown. The members below an export whose type is a deferred conditional or indexed-access
+type cannot be named: TypeScript derives their names from the type's constraint, which can run a
+check out of memory.
 
 ```ts
 facts: { axios: { get: { throws: ["AxiosError"] } } },
@@ -309,7 +333,6 @@ Each takes:
 | `cleanup: { argument: 0 }` | the function given as that argument runs, and what it returns is called later as its cleanup (React's `useEffect`) | `react/effect-missing-cleanup` |
 | `catches: ["package:axios#AxiosError"]` | for a NestJS exception filter class of the package: the error classes it catches; `["*"]`: every error | `nestjs/error-becomes-500` |
 | `authenticates: true` | for a NestJS guard of the package, `AuthGuard` of `@nestjs/passport` included: whether it authenticates the request (`false`: it does not). The only way a guard of a package counts | `nestjs/convention/unauthenticated-route` and the NestJS guarantees |
-| `external: true` | the value comes from outside the program: the result of the function, or the property's value (`AxiosResponse.data`) | `node/external-data-not-validated` |
 | `extends: "TypeORMError"` | for an error class of the package: the class it extends, as the package exports it or a platform error (`Error`), so its parents can be followed. Needed only when the package's declarations do not say it: a class the package root exports is followed through its `.d.ts` | the errors pack, `nestjs/error-becomes-500` |
 | `inheritedFacts: false` | for a class of the package: a method it inherits does not do what the facts of the declaring class say, so a call on it, or on a class that extends it, reads only its own lines (`MongoRepository.save`) | the errors pack |
 

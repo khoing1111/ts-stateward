@@ -13,17 +13,22 @@ import {
   LIMIT_CHOICE_ENV,
   maxMemoryArg,
   NO_RESPAWN_ENV,
+  EARLIER_RUNS_ENV,
+  earlierRuns,
+  earlierRunsValue,
   outOfMemoryMessage,
   planHeap,
   RESPAWNED_ENV,
   retryLimit,
   usableMemory,
   retryMessage,
+  restartsAsked,
+  restartsValue,
   runWithHeap,
   usableMaxMemory,
   watchedRun,
 } from "../src/heap.js";
-import type { ChildEnd } from "../src/heap.js";
+import type { ChildEnd, EarlierRuns } from "../src/heap.js";
 import { parseArgs } from "../src/args.js";
 import { main } from "../src/main.js";
 
@@ -211,24 +216,37 @@ describe("a watched run that runs out of memory", () => {
   });
 
   /** Runs `watchedRun` over the given ends, one per start; the limits it started with and its output. */
-  async function watch(ends: readonly Ended[], chosenBy: "user" | "stateward" = "stateward") {
+  async function watch(
+    ends: readonly Ended[],
+    chosenBy: "user" | "stateward" = "stateward",
+    /** The files the journal holds after the process that ended n-th (1-based); 10 more each by default. */
+    savedAfter: (processes: number) => number = (processes) => processes * 10,
+    restarts = 4,
+  ) {
     const limits: number[] = [];
+    const earlier: EarlierRuns[] = [];
+    let clock = 0;
     let printed = "";
     const result = await watchedRun({
       limitMb: 4096,
       chosenBy,
       totalMemory: 16 * GB,
       command: "check",
-      start: (limit) => {
+      start: (limit, before) => {
         const next = ends[limits.length];
         limits.push(limit);
+        earlier.push(before);
+        // Each process takes 1,000 ms on this clock.
+        clock += 1000;
         if (next === undefined) throw new Error("started more often than expected");
         return Promise.resolve(next);
       },
-      saved: () => Promise.resolve({ finished: limits.length * 10, inProgress: "src/a.ts" }),
+      saved: () => Promise.resolve({ finished: savedAfter(limits.length), inProgress: "src/a.ts" }),
       stderr: (text) => (printed += text),
+      restarts: () => Promise.resolve(restarts),
+      now: () => clock,
     });
-    return { result, limits, printed };
+    return { result, limits, earlier, printed };
   }
 
   it("starts once more from what was saved, with a higher limit the user did not set", async () => {
@@ -243,13 +261,84 @@ describe("a watched run that runs out of memory", () => {
     expect(limits).toEqual([4096, 4096]);
   });
 
-  it("does not finish when it runs out again, and says what was saved", async () => {
-    const { result, limits, printed } = await watch([outOfMemory, outOfMemory]);
+  it("does not finish when a restart saves no new file, and says what was saved", async () => {
+    // 10 files after the first process, 10 again after the second.
+    const { result, limits, printed } = await watch(
+      [outOfMemory, outOfMemory],
+      "stateward",
+      () => 10,
+    );
     expect(result).toEqual({ kind: "did-not-finish" });
     expect(limits).toEqual([4096, 6144]);
-    expect(printed).toContain(
-      outOfMemoryMessage(6144, "check", { finished: 20, inProgress: "src/a.ts" }),
+    expect(printed).toBe(
+      retryMessage(4096, 6144, { finished: 10, inProgress: "src/a.ts" }) +
+        outOfMemoryMessage(6144, "check", { finished: 10, inProgress: "src/a.ts" }),
     );
+  });
+
+  it("starts again while each process saves more files than the one before", async () => {
+    const { result, limits, printed } = await watch([
+      outOfMemory,
+      outOfMemory,
+      outOfMemory,
+      exited(0),
+    ]);
+    expect(result).toEqual({ kind: "ended", end: exited(0).end, held: "" });
+    expect(limits).toHaveLength(4);
+    expect(printed.match(/Starting once more/g)).toHaveLength(3);
+  });
+
+  it("starts at most 5 processes in all, then says it did not finish", async () => {
+    const { result, limits, printed } = await watch(Array.from({ length: 5 }, () => outOfMemory));
+    expect(result).toEqual({ kind: "did-not-finish" });
+    expect(limits).toHaveLength(5);
+    expect(printed.match(/Starting once more/g)).toHaveLength(4);
+    expect(printed).toContain(
+      outOfMemoryMessage(limits[4] ?? 0, "check", { finished: 50, inProgress: "src/a.ts" }),
+    );
+  });
+
+  it("starts the processes --restarts allows: none more with 0, two more with 2", async () => {
+    const none = await watch([outOfMemory], "stateward", undefined, 0);
+    expect(none.result).toEqual({ kind: "did-not-finish" });
+    expect(none.limits).toEqual([4096]);
+    expect(none.printed).toBe(
+      outOfMemoryMessage(4096, "check", { finished: 10, inProgress: "src/a.ts" }),
+    );
+    const two = await watch(
+      Array.from({ length: 3 }, () => outOfMemory),
+      "stateward",
+      undefined,
+      2,
+    );
+    expect(two.result).toEqual({ kind: "did-not-finish" });
+    expect(two.limits).toHaveLength(3);
+  });
+
+  it("reads --restarts and STATEWARD_RESTARTS before the check does", () => {
+    expect(restartsValue("0")).toBe(0);
+    expect(restartsValue("9")).toBe(9);
+    expect(restartsValue("10")).toBeUndefined();
+    expect(restartsValue("x")).toBeUndefined();
+    expect(restartsAsked(["check", "--restarts", "2"], { STATEWARD_RESTARTS: "7" })).toBe(2);
+    expect(restartsAsked(["check"], { STATEWARD_RESTARTS: "7" })).toBe(7);
+    expect(restartsAsked(["check"], {})).toBeUndefined();
+    expect(restartsAsked(["check", "--restarts", "abc"], {})).toBeUndefined();
+  });
+
+  it("tells each process how many ran out of memory before it and for how long", async () => {
+    const { earlier } = await watch([outOfMemory, outOfMemory, exited(0)]);
+    expect(earlier).toEqual([
+      { count: 0, ms: 0 },
+      { count: 1, ms: 1000 },
+      { count: 2, ms: 2000 },
+    ]);
+    expect(earlierRuns({ [EARLIER_RUNS_ENV]: earlierRunsValue({ count: 2, ms: 2000 }) })).toEqual({
+      count: 2,
+      ms: 2000,
+    });
+    expect(earlierRunsValue({ count: 0, ms: 0 })).toBeUndefined();
+    expect(earlierRuns({})).toEqual({ count: 0, ms: 0 });
   });
 
   it("starts only once when the run ends otherwise", async () => {
@@ -317,6 +406,7 @@ describe("stateward in a second process", { timeout: 60_000 }, () => {
       command: "check",
       start,
       saved: () => Promise.resolve(undefined),
+      restarts: () => Promise.resolve(4),
       stderr: (text) => (printed += text),
     });
     expect(result).toEqual({ kind: "did-not-finish" });

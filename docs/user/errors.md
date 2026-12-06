@@ -47,12 +47,11 @@ In the terminal and CI, the rules report what is missing:
 | Rule | Reports |
 | --- | --- |
 | [catch-misses-error](../rules/errors/catch-misses-error.md) | A `catch` that branches with `instanceof` but misses an error its `try` can throw |
-| [catch-hides-unexpected](../rules/errors/catch-hides-unexpected.md) | A `catch` that handles some errors and discards all the others |
 | [throws-doc-mismatch](../rules/errors/throws-doc-mismatch.md) | A `@throws` tag that misses an error the function can throw, or lists one it cannot |
 | [must-handle-error](../rules/errors/must-handle-error.md) | A call that can throw an error you marked `@mustHandle`, with no `catch` for it |
 | [finally-can-throw](../rules/errors/finally-can-throw.md) | A `finally` that can throw and replace the error in flight |
 | [render-throw-without-boundary](../rules/errors/render-throw-without-boundary.md) | A component that can throw while rendering, with no error boundary above it |
-| [result-ignored](../rules/errors/result-ignored.md), [result-unchecked](../rules/errors/result-unchecked.md) | A returned failure (a `Result`, `{ error }`) that is ignored or used without a check |
+| [result-ignored](../rules/errors/result-ignored.md) | A returned failure (a `Result`, `{ error }`) that is ignored |
 
 ## Turn it on
 

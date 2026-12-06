@@ -76,7 +76,7 @@ createRoot(document.body).render(
 
 ## When it says “not checked”
 
-A render the rule cannot follow is listed as not checked (an info), with what would make it checkable. For a context stated required (`RequiredContext`, below) each of these is an error instead.
+A render the rule cannot follow is listed as not checked (an info), with what would make it checkable. For a context stated required (`RequiredContext`, below) too: the message names the context, and its guarantee reads "not checked" while one is left.
 
 - A component picked at run time (`const Panel = panels[tab]`): turn on the `react-context/dynamic-components` add-on, or pick it from a `const` object by a key with a fixed set of values. A component picked from a `let`, a parameter or a key typed `string`, or one given `children`, props or a function, stays not checked.
 - A class component of the project (`<ErrorBoundary>`): render the components that read contexts inside it as function components.
@@ -122,8 +122,8 @@ const ThemeContext = requiredContext<Theme>(); // a RequiredContext<Theme>, from
 ```
 
 - Every component that reads it, with `useContext`, `use` or `<ThemeContext.Consumer>`, must be rendered under its Provider, whether or not it checks the value.
-- A place the rule cannot follow is an error with the path to it, never "not checked".
-- Each error names the declaration that states it.
+- A missing Provider is an error, with the path to it and the declaration that states it.
+- A place the rule cannot follow (a component picked at run time, a class component, an element passed to a call, a reader no entry point renders, no entry point at all) is "not checked" for the context, never an error and never proven: `stateward guarantees` reads "not checked" and names the place.
 - Every reference to the context is read, or listed as "not checked" at its place in `stateward guarantees`: a reader in a component or hook the rule follows, and a Provider, are read; another name for the context (`const C = ThemeContext`), the context passed to any other call (`makeHook(ThemeContext)`) or kept in a literal, and a class's `static contextType` are not checked.
 
 `requiredContext` is a helper you add once, in `guarantees.ts` (the quick fix writes the file, or adds the helper to the one you have). Its code:
@@ -155,7 +155,7 @@ Options, set as `rules: { "react-context/provider-missing": ["error", { … }] }
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `ignore` | list of strings | `[]` | Required contexts (names or globs) whose missing Provider is not reported, such as one a framework provides above every page. |
+| `ignore` | list of strings | `[]` | Contexts (names or globs) whose missing Provider is not reported, such as one a framework provides above every page. It never applies to a context stated `RequiredContext`: that guarantee is proven only when every reader has its Provider. |
 | `lazyFunctions` | list of strings | `[]` | Your own wrappers of React's `lazy`, by name (like ["lazyComponent"]), whose first argument is `() => import("./Page")`: the page they load is followed like `lazy`. |
 
 Core rule: error under `recommended` and `strict`. It checks more with the add-ons `react-context/react-router`, `react-context/dynamic-components`. Group: `react-context/providers`.

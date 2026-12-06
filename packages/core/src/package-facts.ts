@@ -625,31 +625,6 @@ export function neverRejectsFactOf(
   return found?.fact.neverRejects === true ? found : undefined;
 }
 
-/**
- * The facts line that says a value comes from outside the program (`external: true`), when one
- * does: the result of a call of the package function (`redis.get(key)`), or a read of the
- * package property (`response.data`). Undefined otherwise.
- */
-export function externalFactOf(
-  expression: ts.Expression,
-  ctx: FactContext,
-): PackageFact | Unread | undefined {
-  const node = unwrapped(expression);
-  let found: PackageFact | Unread | undefined;
-  if (ts.isCallExpression(node)) {
-    found = callFactOf(node, ctx, "external");
-  } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
-    const symbol = ctx.types.symbolAt(node.name);
-    const declared = symbol === undefined ? undefined : ctx.types.declarationOf(symbol);
-    found =
-      declared === undefined
-        ? undefined
-        : packageFactOf({ ...declared, receiver: node.expression }, ctx, "external");
-  }
-  if (found?.kind === "unread") return found;
-  return found?.fact.external === true ? found : undefined;
-}
-
 /** The edit distance between two texts, for the closest declared path. */
 function distance(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, index) => index);
@@ -696,6 +671,8 @@ export type FactKeyCheck = {
   readonly kind: FactTarget["kind"];
   /** With `no-name`: the closest name the module has, when one is near. */
   readonly near?: string;
+  /** With `deferred`: the name of the type whose members cannot be listed. */
+  readonly at?: string;
   /**
    * With `found`: the kinds that can apply to the functions the key names
    * (`factSidesOfDeclaration`), each once; empty when it names none, such as a property or a type.
@@ -737,6 +714,10 @@ export function checkFactKeys(
         checks.push({ module, name, kind, fits: neededSides(sides) });
         continue;
       }
+      if (target.kind === "deferred") {
+        checks.push({ module, name, kind, at: target.at });
+        continue;
+      }
       const near = kind === "no-name" ? nearKey(name, types.factNames(module)) : undefined;
       checks.push({ module, name, kind, ...(near === undefined ? {} : { near }) });
     }
@@ -750,7 +731,7 @@ export function factKeysDigest(facts: PackageFactsConfig): string {
   return createHash("sha1").update(JSON.stringify(keys)).digest("hex");
 }
 
-const KINDS: readonly FactTarget["kind"][] = ["found", "no-module", "no-name"];
+const KINDS: readonly FactTarget["kind"][] = ["found", "no-module", "no-name", "deferred"];
 
 /** `checkFactKeys`'s result as `JSON.stringify` wrote it; undefined for anything else. */
 export function readFactKeyChecks(text: string): FactKeyCheck[] | undefined {
@@ -769,11 +750,13 @@ export function readFactKeyChecks(text: string): FactKeyCheck[] | undefined {
     const name: unknown = Reflect.get(item, "name");
     const kind = KINDS.find((one) => one === Reflect.get(item, "kind"));
     const near: unknown = Reflect.get(item, "near");
+    const at: unknown = Reflect.get(item, "at");
     const fits: unknown = Reflect.get(item, "fits");
     if (typeof module !== "string" || typeof name !== "string" || kind === undefined) {
       return undefined;
     }
     if (near !== undefined && typeof near !== "string") return undefined;
+    if ((kind === "deferred") !== (typeof at === "string")) return undefined;
     // A key found carries the kinds that fit it; a check written before they were kept is read again.
     const sides = Array.isArray(fits)
       ? FACT_SIDES.filter((side) => fits.includes(side))
@@ -786,6 +769,7 @@ export function readFactKeyChecks(text: string): FactKeyCheck[] | undefined {
       name,
       kind,
       ...(near === undefined ? {} : { near }),
+      ...(typeof at === "string" ? { at } : {}),
       ...(sides === undefined ? {} : { fits: sides }),
     });
   }
@@ -857,6 +841,7 @@ export function unmatchedFacts(
       continue;
     }
     const missing = checks.find((one) => one.kind === "no-name");
+    const deferred = checks.find((one) => one.kind === "deferred");
     const [first] = checks;
     if (missing !== undefined) {
       const why = missing.near === undefined ? "" : `; did you mean \`${missing.near}\`?`;
@@ -864,6 +849,10 @@ export function unmatchedFacts(
       const what =
         grain.kind === "class" ? `class \`${grain.owner}\`` : `function \`${missing.name}\``;
       unmatched.push(`\`${missing.module}\` has no ${what}${why}`);
+    } else if (deferred?.at !== undefined) {
+      notChecked.push(
+        `not checked: whether \`${deferred.module}\` declares \`${deferred.name}\`: the type of \`${deferred.at}\` is deferred (a conditional or indexed-access type), so its members cannot be listed`,
+      );
     } else if (first !== undefined) {
       notChecked.push(
         `not checked: whether \`${first.module}\` declares \`${first.name}\`: the project's types do not load \`${first.module}\``,

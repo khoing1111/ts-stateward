@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomBytes } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, readSync, rmSync } from "node:fs";
 import module from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +8,15 @@ import { fileURLToPath } from "node:url";
 import v8 from "node:v8";
 
 import {
+  DEFAULT_RESTARTS,
+  EARLIER_RUNS_ENV,
+  RESTARTS_NOTE_ENV,
+  STDERR_TTY_ENV,
+  mayAsk,
+  restartsAsked,
+  restartsValue,
   JOURNAL_NOTE_ENV,
+  earlierRunsValue,
   commandOf,
   followsConfig,
   maxMemoryArg,
@@ -45,6 +53,33 @@ async function savedBy(note: string): Promise<Saved | undefined> {
   return { ...progress, inProgress: shown };
 }
 
+/** Asks `question` on the error output and reads the answer's line from the terminal. */
+function askOnTerminal(question: string): string {
+  process.stderr.write(question);
+  try {
+    const buffer = Buffer.alloc(256);
+    return buffer.toString("utf8", 0, readSync(0, buffer, 0, buffer.length, null));
+  } catch {
+    // Nothing could be read: the answer is the default, to continue.
+    return "";
+  }
+}
+
+/**
+ * How many more processes a run that runs out of memory may start: what `--restarts` or
+ * `STATEWARD_RESTARTS` say, else what the check noted from the config, else the default.
+ */
+function restartsAllowed(note: string): Promise<number> {
+  const asked = restartsAsked(args, process.env);
+  if (asked !== undefined) return Promise.resolve(asked);
+  try {
+    return Promise.resolve(restartsValue(readFileSync(note, "utf8")) ?? DEFAULT_RESTARTS);
+  } catch {
+    // The check did not get as far as reading the config.
+    return Promise.resolve(DEFAULT_RESTARTS);
+  }
+}
+
 /**
  * Runs the command in another process with a `limitMb` heap, watched (`watchedRun`), and returns
  * its exit code; undefined when that process could not be started (the command then runs here).
@@ -54,23 +89,31 @@ async function runElsewhere(limitMb: number, chosenBy: LimitChoice): Promise<num
     os.tmpdir(),
     `stateward-${String(process.pid)}-${randomBytes(4).toString("hex")}.journal-note`,
   );
+  const restartsNote = `${note}.restarts`;
   try {
     const watched = await watchedRun({
       limitMb,
       chosenBy,
       totalMemory: usableMemory(os.totalmem(), process.constrainedMemory()),
       command: commandOf(args),
-      start: (limit) =>
+      start: (limit, earlier) =>
         runWithHeap({
           script,
           args,
           execArgv: process.execArgv,
-          env: { ...process.env, [JOURNAL_NOTE_ENV]: note },
+          env: {
+            ...process.env,
+            [JOURNAL_NOTE_ENV]: note,
+            [RESTARTS_NOTE_ENV]: restartsNote,
+            [STDERR_TTY_ENV]: process.stderr.isTTY ? "1" : undefined,
+            [EARLIER_RUNS_ENV]: earlierRunsValue(earlier),
+          },
           limitMb: limit,
           chosenBy,
           stderr: (text) => process.stderr.write(text),
         }),
       saved: () => savedBy(note),
+      restarts: () => restartsAllowed(restartsNote),
       stderr: (text) => process.stderr.write(text),
     });
     if (watched.kind === "not-started") return undefined;
@@ -85,6 +128,7 @@ async function runElsewhere(limitMb: number, chosenBy: LimitChoice): Promise<num
     return end.code ?? 1;
   } finally {
     rmSync(note, { force: true });
+    rmSync(restartsNote, { force: true });
   }
 }
 
@@ -139,6 +183,14 @@ async function runHere(): Promise<void> {
     terminal: interactive ? { input: process.stdin, output: process.stdout } : undefined,
     version: readVersion(),
     environment: process.env,
+    ask: mayAsk({
+      stdinIsTerminal: process.stdin.isTTY,
+      stdoutIsTerminal: process.stdout.isTTY,
+      stderrIsTerminal: process.stderr.isTTY,
+      environment: process.env,
+    })
+      ? askOnTerminal
+      : undefined,
     cacheDir: (project) => defaultCacheDir(project, process.env),
     restartWithMemory: async (limitMb) => {
       const state = { env: process.env, execArgv: process.execArgv };

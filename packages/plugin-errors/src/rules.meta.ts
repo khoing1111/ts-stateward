@@ -3,27 +3,6 @@
 import type { RuleDeclaration } from "@stateward/core";
 
 export const RULES = {
-  "catch-hides-unexpected": {
-    kind: "file",
-    meta: {
-      description:
-        "A `catch` that tests some error classes and has no last branch ignores every other error, bugs included; rethrowing the rest keeps them visible.",
-      summary: "a `catch` that handles some error classes with `instanceof` and ignores the rest",
-      defaultSeverity: "error",
-      tier: "addon",
-      addon: "catch-hides-unexpected",
-      offByDefault: { since: "1.3", right: 4, checked: 7 },
-      group: "catch",
-      options: {
-        restUsesError: {
-          kind: "boolean",
-          default: false,
-          description:
-            "The branch for the other errors must use the error (rethrow it, wrap it, report it); a generic message alone does not count.",
-        },
-      },
-    },
-  },
   "finally-can-throw": {
     kind: "file",
     meta: {
@@ -163,7 +142,6 @@ export const RULES = {
       defaultSeverity: "error",
       tier: "core",
       group: "callers",
-      yieldsTo: ["result-unchecked"],
       options: {
         allowVoid: {
           kind: "boolean",
@@ -181,35 +159,6 @@ export const RULES = {
           default: [],
           description:
             "Functions whose Result may be dropped, by the name they are called with (`logEvent`, `*.track`; globs allowed).",
-        },
-      },
-    },
-  },
-  "result-unchecked": {
-    kind: "file",
-    meta: {
-      description:
-        "A call that returns its failure instead of throwing never reaches the `catch`; without a check, the code after it runs as if the call worked.",
-      summary:
-        "a call that fails in its value (an RTK Query trigger, a Result) used as if it had worked",
-      defaultSeverity: "warning",
-      tier: "addon",
-      addon: "result-unchecked",
-      offByDefault: { since: "1.3", right: 0, checked: 5 },
-      group: "callers",
-      heuristic: true,
-      options: {
-        failureNames: {
-          kind: "strings",
-          default: [],
-          description:
-            "Names (or globs like isErr*) that are true when the call failed, besides the result's own `error`: a property of the result (`isError`), or a function called with it (`isFailure(result)`). Its type does not say what such a name means.",
-        },
-        successNames: {
-          kind: "strings",
-          default: [],
-          description:
-            "Names (or globs) that are true when the call worked, besides the result's own `data`, `ok` and `success`: a property of the result (`isSuccess`, `value`), or a function called with it (`isOk(result)`).",
         },
       },
     },

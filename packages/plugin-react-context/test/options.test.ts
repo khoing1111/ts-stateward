@@ -66,4 +66,11 @@ describe("react-context/provider-missing option `ignore`", () => {
       "error: `<Profile>` is rendered without `AuthCtx.Provider`",
     ]);
   });
+
+  it("never silences a context stated required (0036)", () => {
+    const dir = fixtures(path.join("provider-missing", "stated-missing"));
+    const all = problems(dir, "provider-missing", {});
+    expect(all.length).toBeGreaterThan(0);
+    expect(problems(dir, "provider-missing", { ignore: ["*"] })).toEqual(all);
+  });
 });

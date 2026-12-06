@@ -6,7 +6,6 @@ import { routesReport } from "./routes.js";
 /** Each rule's module, imported the first time the rule is on. */
 const load = {
   inputTypeMismatch: moduleLoader(() => import("./input-type-mismatch.js")),
-  validatorTypeMismatch: moduleLoader(() => import("./validator-type-mismatch.js")),
   optionalAllowsNull: moduleLoader(() => import("./optional-allows-null.js")),
   conversionGivesWrongValue: moduleLoader(() => import("./conversion-gives-wrong-value.js")),
   undeclaredFieldsAccepted: moduleLoader(() => import("./undeclared-fields-accepted.js")),
@@ -26,10 +25,6 @@ const load = {
 export function nestjs() {
   return definePlugin({
     name: "nestjs",
-    // A convention the project states, off until it does (R134): the id says so.
-    renamed: {
-      "nestjs/unauthenticated-route": "nestjs/convention/unauthenticated-route",
-    },
     description:
       "NestJS (experimental): what handlers receive and send, guards, provider scopes and config reads, checked against their types.",
     rules: {
@@ -37,11 +32,6 @@ export function nestjs() {
         RULES["input-type-mismatch"],
         load.inputTypeMismatch,
         (module) => module.inputTypeMismatch,
-      ),
-      "validator-type-mismatch": lazyRule(
-        RULES["validator-type-mismatch"],
-        load.validatorTypeMismatch,
-        (module) => module.validatorTypeMismatch,
       ),
       "optional-allows-null": lazyRule(
         RULES["optional-allows-null"],
@@ -106,7 +96,5 @@ export function nestjs() {
     },
     editor: { guarantees },
     reports: { routes: routesReport },
-    // Removed in R135: 0 problems and 1,156 "not checked" on 17 projects.
-    removed: ["nestjs/excluded-field-in-response"],
   });
 }

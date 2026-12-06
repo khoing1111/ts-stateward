@@ -30,10 +30,10 @@ on one at a time instead, and check new code from the first day.
 
    ```text
    $ npx stateward next --baseline
-   on: records/table-type-too-loose (1 finding, 1 fixable)
+   on: records/ambiguous-table (1 finding, 1 fixable)
    A table typed `Record<string, V>` lets a misspelt or missing key compile; typing its keys, or its reads as possibly missing, lets TypeScript check each read.
    run stateward check to see them
-   baselined 1 finding of records/table-type-too-loose in 1 file; only new ones will fail from now on
+   baselined 1 finding of records/ambiguous-table in 1 file; only new ones will fail from now on
    ```
 
 6. **Commit `stateward.rollout.json` and `stateward.baseline.json`**, so the whole team and CI see
@@ -141,15 +141,44 @@ type Save =
 
 A data library's own status (React Query, SWR, RTK Query) is the same thing. When a function that
 `async/pending-state-stuck-on-failure` reports also writes other state, the finding's note names
-them ("`saving`, `saveError` and `savedAt` are written together here"). No rule or quick fix
-rewrites the state: which states exist is a design choice.
+them ("`saving`, `saveError` and `savedAt` are written together here"). Which states exist is a
+design choice. The convention rule `react/convention/combine-states-to-eliminate-invalid-state`
+reports `useState` values of one component that are only ever set in some combinations, and lists
+the union that holds exactly those.
+
+### Render each state once
+
+With one state, render each case in one place: a `switch` over its status, or one component per
+case. A component per case is right when the cases show different content (a spinner, an error, the
+form). When the cases show the same form with a difference (enabled or disabled with a reason), keep
+one component and pass the difference as a prop. React keeps a component's state while the same
+component renders at the same position, and resets it when another component takes that position
+([Preserving and Resetting State](https://react.dev/learn/preserving-and-resetting-state)), so a
+component per case would clear what was typed in the form.
+
+```tsx
+function SaveStatus({ save }: { save: Save }) {
+  switch (save.status) {
+    case "idle":
+      return null;
+    case "saving":
+      return <Spinner />;
+    case "failed":
+      return <ErrorNotice error={save.error} />;
+    case "saved":
+      return <p>Saved at {save.savedAt.toLocaleTimeString()}</p>;
+  }
+}
+```
 
 ## State a guarantee where it holds
 
-A guarantee states a property in a type, and stateward proves it everywhere the value is used. What
-it cannot prove is an error, so state a guarantee only where the property holds.
+A guarantee states a property in a type, and stateward proves it everywhere the value is used. A
+use that breaks it is an error, so state a guarantee only where the property holds; a place
+stateward cannot follow is "not checked", and the guarantee reads "not checked" until it is
+rewritten in a form stateward reads.
 
-![How a guarantee works: state it in a type, stateward checks every use, each is proven or an error with the path](images/guarantee-proof.svg)
+![How a guarantee works: state it in a type, stateward checks every use, each is proven, not checked, or an error with the path](images/guarantee-proof.svg)
 
 - **`RequiredContext<T>` for a context every screen needs**: the theme, the signed-in user, the API
   client. Once every reader is proven, the hook's run-time check can be removed. Do not mark a

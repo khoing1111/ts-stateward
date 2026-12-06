@@ -2,8 +2,9 @@
  * Whether a Provider's value never changes, for a context stated `Stable`: what the value is
  * built from must keep its identity for the life of the component. A setter or `dispatch`, a ref,
  * a module constant, a module `let` nothing assigns again, state whose setter is never read, and
- * `useMemo`/`useCallback` whose dependencies are all of those qualify; other state, props, the
- * result of a hook of the project and new objects do not.
+ * `useMemo`/`useCallback` whose dependencies are all of those qualify; other state, props and new
+ * objects do not. The result of a hook the proof does not read (one of the project, or a package's
+ * that its documentation does not say keeps its identity) is "not checked" (0036).
  *
  * Every value a `useMemo`/`useCallback` body is built from is listed and read: the names it reads
  * directly, through local helper functions it calls, through named callbacks and builders
@@ -37,8 +38,7 @@ export type Unstable =
   | { kind: "no-dependencies"; hook: string; node: ts.Node };
 
 /** What a name the value depends on is, when it can change. */
-export type Why =
-  "state" | "prop" | "let" | "assigned" | "ref" | "context" | "value" | "hook" | "package-hook";
+export type Why = "state" | "prop" | "let" | "assigned" | "ref" | "context" | "value";
 
 /**
  * A name read by a value, and why it can change. `via` is the local helper, callback or object
@@ -50,6 +50,10 @@ export type Read = { name: string; why: Why; via?: string };
 /** What to write instead of a value that is not followed, for a context stated `Stable`. */
 const STABLE_FIX =
   "build the value in the Provider's component with `useState`, `useMemo` or `useCallback`, from values that never change";
+
+/** What to write instead of the result of a hook the proof does not read. */
+const HOOK_FIX =
+  "build the value in the Provider's component from setters, a `dispatch`, refs, module constants, or `useMemo` over them";
 
 /** A place the proof cannot read: what is there, as `not checked: …` says it. */
 export type Unchecked = { reason: string; node: ts.Node };
@@ -259,11 +263,7 @@ export class StableScope {
     /** A value that is not proven stable, read under `name`. */
     const asRead = (name: string, found: Unstable | undefined, via: string | undefined): void => {
       if (found === undefined) return;
-      const why: Why =
-        found.kind === "changes" &&
-        (found.name === name || found.why === "hook" || found.why === "package-hook")
-          ? found.why
-          : "value";
+      const why: Why = found.kind === "changes" && found.name === name ? found.why : "value";
       add({ name, why, ...through(via) });
     };
 
@@ -462,11 +462,18 @@ export class StableScope {
       ) {
         return undefined;
       }
-      // A hook: what it returns can change, and nothing here (the project's code, or the
-      // package's documentation) says it does not.
+      // A hook whose result the proof does not read: not checked, not an error (0036). Nothing
+      // shows it changes, and nothing (the project's code, or the package's documentation) says
+      // it does not.
       if (isHookName(callee.getText())) {
         const own = declaration === undefined || this.types.isOwnFile(declaration.file);
-        return { kind: "changes", name: short(node), why: own ? "hook" : "package-hook", node };
+        return this.cannot(
+          node,
+          own
+            ? `\`${short(node)}\` is a hook of the project whose result is not followed`
+            : `\`${short(node)}\` is a package's hook whose documentation does not say it keeps its identity`,
+          HOOK_FIX,
+        );
       }
     }
     return this.cannot(node, `\`${short(node)}\` is a call whose result is not followed`);

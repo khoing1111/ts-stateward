@@ -92,13 +92,17 @@ describe("help", () => {
                   ? "3"
                   : option === "--max-memory"
                     ? "6144"
-                    : option === "--ci"
-                      ? "github"
-                      : option === "--hook"
-                        ? "pre-push"
-                        : option === "--packs"
-                          ? "unions"
-                          : "x";
+                    : option === "--slices"
+                      ? "files:500"
+                      : option === "--restarts"
+                        ? "2"
+                        : option === "--ci"
+                          ? "github"
+                          : option === "--hook"
+                            ? "pre-push"
+                            : option === "--packs"
+                              ? "unions"
+                              : "x";
           argv.push(sample);
         }
         expect(parseArgs(argv), `${name} ${flag}`).toMatchObject({ ok: true });
@@ -139,31 +143,14 @@ describe("help", () => {
 
 describe("unknownRuleMessage", () => {
   it("suggests the ids that end in what was typed", () => {
-    expect(
-      unknownRuleMessage(
-        "table-type-too-loose",
-        ["guards/a", "records/table-type-too-loose"],
-        new Map(),
-      ),
-    ).toBe(
-      'unknown rule "table-type-too-loose"; did you mean records/table-type-too-loose? known rules: guards/a, records/table-type-too-loose',
+    expect(unknownRuleMessage("ambiguous-table", ["guards/a", "records/ambiguous-table"])).toBe(
+      'unknown rule "ambiguous-table"; did you mean records/ambiguous-table? known rules: guards/a, records/ambiguous-table',
     );
   });
 
   it("says nothing extra when nothing is close", () => {
-    expect(unknownRuleMessage("nope", ["guards/a"], new Map())).toBe(
+    expect(unknownRuleMessage("nope", ["guards/a"])).toBe(
       'unknown rule "nope"; known rules: guards/a',
     );
-  });
-
-  it("says a rule a release removed was removed (`explain`, `check --rule`)", () => {
-    expect(
-      unknownRuleMessage(
-        "errors/narrow-try",
-        ["errors/a"],
-        new Map(),
-        new Set(["errors/narrow-try"]),
-      ),
-    ).toBe("`errors/narrow-try` was removed from stateward; it has no page and nothing to run");
   });
 });

@@ -15,6 +15,7 @@ describe("react", () => {
       "timer-runs-after-unmount",
       "closure-reads-stale-state",
       "convention/index-key-on-reordered-list",
+      "convention/combine-states-to-eliminate-invalid-state",
     ]);
     // It lists "latest wins" for the loaders of the project that effects call.
     expect(Object.keys(plugin.editor ?? {})).toEqual(["guarantees"]);
@@ -49,6 +50,15 @@ describe("react", () => {
         "warning",
         null,
         true,
+      ],
+      [
+        "convention/combine-states-to-eliminate-invalid-state",
+        "file",
+        "convention",
+        "state",
+        "info",
+        null,
+        false,
       ],
     ]);
     expect(react().rules["effect-response-race"].meta.widenedBy).toEqual(["effect-race"]);

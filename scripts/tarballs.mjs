@@ -22,7 +22,6 @@ export const PACKAGES = [
   "@stateward/plugin-records",
   "@stateward/plugin-nestjs",
   "@stateward/plugin-typeorm",
-  "@stateward/plugin-node",
 ];
 
 /** The version of the tarball (or the `.vsix`) in a file name: `stateward-core-0.1.0-beta.2.tgz` is `0.1.0-beta.2`. */

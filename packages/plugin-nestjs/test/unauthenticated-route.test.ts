@@ -1,11 +1,5 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import {
-  applyBaseline,
-  check as checkProject,
-  parseConfig,
-  readBaseline,
-} from "@stateward/core/internal";
+import { readFileSync } from "node:fs";
+import { check as checkProject, parseConfig } from "@stateward/core/internal";
 import type { PackageFactsInput } from "@stateward/core";
 import { expectMessageStandard } from "@stateward/core/testing";
 import { describe, expect, it } from "vitest";
@@ -52,63 +46,6 @@ describe("nestjs/convention/unauthenticated-route: Passport's AuthGuard", () => 
       ["problem", "local"],
       ["problem", "open"],
     ]);
-  });
-});
-
-describe("nestjs/convention/unauthenticated-route: the id it had before", () => {
-  const old = "nestjs/unauthenticated-route";
-  const oldDir = fixture("guards-old-id");
-
-  function run(rules: Record<string, string> = {}) {
-    const parsed = parseConfig({ preset: "recommended", plugins: [nestjs()], rules }, oldDir);
-    if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
-    return { config: parsed.value, result: checkProject({ config: parsed.value, cwd: oldDir }) };
-  }
-
-  it("is read in the config, with the rename notice", () => {
-    const { config, result } = run({ [old]: "warning" });
-    expect(config.rules).toEqual({ [ID]: "warning" });
-    expect(config.warnings).toEqual([
-      "`nestjs/unauthenticated-route` is now `nestjs/convention/unauthenticated-route`; rename it in your config",
-    ]);
-    const open = result.findings.filter((one) => one.ruleId === ID && one.kind === "problem");
-    expect(open.map((one) => one.kind === "problem" && one.severity)).toEqual(["warning"]);
-  });
-
-  it("still covers a finding with an ignore comment, which offers the new id", () => {
-    const { result } = run();
-    expect(result.ignored?.map((entry) => entry.finding.ruleId)).toEqual([ID]);
-    expect(
-      result.findings.filter((one) => one.kind === "problem").map((one) => one.message),
-    ).toEqual([
-      "ignore comment names a rule by its old id",
-      "`GET /items/open` has no guard stated as authenticating and is not marked public",
-    ]);
-  });
-
-  it("matches a baseline entry written under the old id", () => {
-    const { config, result } = run();
-    // An entry of a renamed rule is matched by its rule and file (its fingerprint hashed the old id).
-    const baseline = {
-      ruleId: old,
-      file: "app.ts",
-      fingerprint: "5f0c1e2d3a4b6c7d",
-      message: "`GET /items/open` has no authentication guard and is not marked public",
-    };
-    writeFileSync(
-      path.join(oldDir, "stateward.baseline.json"),
-      JSON.stringify({ version: 2, findings: [baseline] }),
-    );
-    try {
-      const view = applyBaseline(readBaseline(config), result, {
-        configDir: oldDir,
-        readText: (file) => readFileSync(file, "utf8"),
-        ran: new Set([ID]),
-      });
-      expect(view.baselined).toHaveLength(1);
-    } finally {
-      rmSync(path.join(oldDir, "stateward.baseline.json"), { force: true });
-    }
   });
 });
 

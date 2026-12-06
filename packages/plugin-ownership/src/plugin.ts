@@ -26,7 +26,5 @@ export function ownership() {
       ),
     },
     editor: { guarantees },
-    // Removed in R132: a resource that is never released could not be checked reliably.
-    removed: ["ownership/resource-not-released"],
   });
 }

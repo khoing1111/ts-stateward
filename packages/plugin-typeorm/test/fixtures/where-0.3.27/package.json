@@ -1,7 +1,0 @@
-{
-  "name": "typeorm-option",
-  "private": true,
-  "dependencies": {
-    "typeorm": "^0.3.27"
-  }
-}

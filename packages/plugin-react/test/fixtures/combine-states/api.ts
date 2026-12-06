@@ -1,0 +1,10 @@
+export declare function deleteAccount(): Promise<void>;
+export declare function refresh(): Promise<void>;
+export declare function signOut(): void;
+export declare function showToast(text: string): void;
+export declare function unlockWith(pin: string): Promise<void>;
+export declare function loadItems(): Promise<string[]>;
+export declare function stream(): AsyncIterable<string>;
+export declare function markLocked(): true;
+export declare function loadRoles(): Promise<("admin" | "member")[]>;
+export declare function search(): Promise<void>;

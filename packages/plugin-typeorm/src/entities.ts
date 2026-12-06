@@ -181,30 +181,6 @@ export function readEntity(ctx: FileContext, declaration: ts.ClassDeclaration): 
   return { kind: "read", entity };
 }
 
-/**
- * Whether ordering by `columns` (the properties, in order) gives every row its own place: some
- * unique set is all in the order and the order ends with one of its columns.
- */
-export function orderIsUnique(
-  entity: Entity,
-  columns: readonly string[],
-  /** Columns the query fixes to one value (an equality in `where`): they count as ordered. */
-  fixed: readonly string[] = [],
-): boolean {
-  const last = columns.at(-1);
-  if (last === undefined) return false;
-  return entity.unique.some(
-    (set) => set.includes(last) && set.every((c) => columns.includes(c) || fixed.includes(c)),
-  );
-}
-
-/** The property a column reference names: the property itself, or its database name. */
-export function propertyNamed(entity: Entity, column: string): string | undefined {
-  if (entity.columns.has(column)) return column;
-  for (const [property, name] of entity.columns) if (name === column) return property;
-  return undefined;
-}
-
 /** The `@VersionColumn` of an entity class or a class it extends. */
 export type VersionRead =
   | { kind: "read"; version: VersionColumn | undefined }

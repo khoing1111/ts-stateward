@@ -568,9 +568,6 @@ export const DRIVERS: Readonly<Record<string, DriverFact>> = {
   mongodb: driver("mongodb"),
 };
 
-/** What a `where` value of `undefined` or `null` does: dropped, an error, or `IS NULL`. */
-export type WhereSetting = "ignore" | "throw" | "sql-null";
-
 /** A behaviour that changes by version: the versions it holds for (a semver range), and why. */
 export type VersionRule = { readonly range: string; readonly evidence: string };
 
@@ -585,35 +582,7 @@ export const VERSION_RULES = {
     range: "<0.3.0",
     evidence: "typeorm 0.2.24 source, entity-manager/EntityManager.js (findOne)",
   },
-  /** From 0.3.0, a `where` value of `undefined` or `null` drops its condition. */
-  dropsWhereValues: {
-    range: ">=0.3.0",
-    evidence: "measured on TypeORM 0.3.17 with PostgreSQL 16",
-  },
-  /** From 0.3.27, `invalidWhereValuesBehavior` sets what such a value does; `ignore` by default. */
-  whereOption: {
-    range: ">=0.3.27",
-    evidence:
-      "changelog 0.3.27: undefined and null behavior flags added; typeorm 0.3.28 source, query-builder/SelectQueryBuilder.js:2516-2530",
-  },
-  /**
-   * From 1.0, the default of each setting is `throw`; `{ undefined: "ignore" }` or
-   * `{ null: "ignore" }` drops the condition again.
-   */
-  whereThrowsByDefault: {
-    range: ">=1.0.0",
-    evidence:
-      "typeorm 1.1.3 source, query-builder/SelectQueryBuilder.js:2614-2620; probe on PostgreSQL 16, 2026-11-21: every row",
-  },
 } as const satisfies Readonly<Record<string, VersionRule>>;
-
-/** The default `invalidWhereValuesBehavior` of a version line. */
-export const WHERE_DEFAULTS: Readonly<
-  Record<"0.3.27" | "1.0", { readonly undefined: WhereSetting; readonly null: WhereSetting }>
-> = {
-  "0.3.27": { undefined: "ignore", null: "ignore" },
-  "1.0": { undefined: "throw", null: "throw" },
-};
 
 /**
  * What a lock taken at the load does until the save. `heldForWrite`: the row is locked for writing

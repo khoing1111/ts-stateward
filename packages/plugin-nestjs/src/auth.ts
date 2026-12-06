@@ -1,5 +1,5 @@
 // Which guards authenticate each route, from the route model (received.ts) and the guards each
-// file's model reads (read-guards.ts). Pure: `nestjs/unauthenticated-route` reports from it, and
+// file's model reads (read-guards.ts). Pure: `nestjs/convention/unauthenticated-route` reports from it, and
 // `stateward routes` prints each route's guards.
 import { factLineText } from "@stateward/core";
 import type { Location } from "@stateward/core";

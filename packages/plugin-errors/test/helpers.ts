@@ -7,14 +7,12 @@ import type { Finding, RuleConfig, RuleSetting } from "@stateward/core";
 import { errors } from "../src/index.js";
 
 const RULES = [
-  "catch-hides-unexpected",
   "finally-can-throw",
   "catch-misses-error",
   "throws-doc-mismatch",
   "render-throw-without-boundary",
   "must-handle-error",
   "result-ignored",
-  "result-unchecked",
 ] as const;
 
 export type RuleKey = (typeof RULES)[number];
@@ -26,14 +24,11 @@ export function fixture(name: string): string {
 /** One pack for the whole file, so `checkFixture` answers a repeated question from its cache. */
 const pack = errors();
 
-/** The pack's add-on rules, turned on so a fixture can be judged by any rule. */
-export const ADDONS = ["errors/catch-hides-unexpected", "errors/result-unchecked"];
-
 /** Runs the pack with every rule but `rule` off, so a fixture is judged by one rule. */
 export function checkOnly(dir: string, rule: RuleKey): readonly Finding[] {
   const settings: Record<string, RuleSetting> = {};
   for (const other of RULES) if (other !== rule) settings[`errors/${other}`] = "off";
-  const { findings } = checkFixture(dir, [pack], settings, ADDONS);
+  const { findings } = checkFixture(dir, [pack], settings);
   expectMessageStandard(findings);
   return findings;
 }
@@ -42,7 +37,7 @@ export function checkOnly(dir: string, rule: RuleKey): readonly Finding[] {
 export function checkWith(dir: string, rule: RuleKey, setting: RuleConfig): readonly Finding[] {
   const settings: Record<string, RuleConfig> = { [`errors/${rule}`]: setting };
   for (const other of RULES) if (other !== rule) settings[`errors/${other}`] = "off";
-  const { findings } = checkFixture(dir, [pack], settings, ADDONS);
+  const { findings } = checkFixture(dir, [pack], settings);
   expectMessageStandard(findings);
   return findings;
 }
